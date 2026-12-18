@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from starlette.middleware.sessions import SessionMiddleware
 
-from model_site_monitor.api.routes import router
+from model_site_monitor.api.routes import api_router, router
 from model_site_monitor.api.schemas import Result
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.service import AppError, ensure_admin, run_scan
@@ -73,6 +73,7 @@ app.add_middleware(
 )
 app.add_middleware(_McpPathAlias)
 app.include_router(router)
+app.include_router(api_router)
 app.mount("/mcp", mcp_http_app)
 
 
