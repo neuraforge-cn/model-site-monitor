@@ -23,6 +23,24 @@ class AdminUser(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="创建时间")
 
 
+class WebApp(Base):
+    """一个 Node 或 Go 的 Web 工程。"""
+
+    __tablename__ = "web_app"
+    __table_args__ = {"comment": "Node 或 Go Web 工程"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, comment="主键")
+    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="项目目录名")
+    runtime: Mapped[str] = mapped_column(String(16), nullable=False, comment="运行类型：node 或 go")
+    root_path: Mapped[str] = mapped_column(String(1024), nullable=False, comment="项目目录绝对路径")
+    command_json: Mapped[str] = mapped_column(String(1024), nullable=False, comment="启动参数 JSON 数组，不经过 shell")
+    port: Mapped[int] = mapped_column(Integer, nullable=False, comment="本机监听端口，只绑定 127.0.0.1")
+    health_path: Mapped[str] = mapped_column(String(255), nullable=False, default="/", comment="健康检查路径，以 / 开头")
+    description: Mapped[str] = mapped_column(String(200), nullable=False, default="", comment="项目描述")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="stopped", comment="状态：running=运行中 failed=启动失败 stopped=已停止")
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="最近部署时间")
+
+
 class Site(Base):
     """一个 Nginx 静态目录对应一个网站。"""
 

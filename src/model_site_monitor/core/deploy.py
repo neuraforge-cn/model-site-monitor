@@ -11,6 +11,7 @@ from loguru import logger
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.description import project_description, remember_description
 from model_site_monitor.core.entries import project_entries
+from model_site_monitor.core.github_publish import publish_mcp_project
 from model_site_monitor.core.service import AppError, get_site, run_scan
 
 _deploy_lock = threading.Lock()
@@ -26,6 +27,7 @@ class DeployResult:
     root_path: str
     description: str
     entries: tuple[tuple[str, str], ...]
+    github_url: str = ""
 
 
 def list_static_projects() -> list[dict[str, object]]:
@@ -80,6 +82,7 @@ def deploy_static_archive(
         action = "update" if target.is_dir() else "create"
         deploy_project(name, package_path, overwrite=True)
         summary = remember_description(target, description, note)
+        github_url = publish_mcp_project(target, name, action, summary, note)
         public_base = settings.project_public_base.rstrip("/")
         public_url = f"{public_base}/{name}/"
         entries = tuple((item["name"], item["url"]) for item in project_entries(target, public_url))
@@ -90,6 +93,7 @@ def deploy_static_archive(
             root_path=str(target),
             description=summary,
             entries=entries,
+            github_url=github_url,
         )
 
 

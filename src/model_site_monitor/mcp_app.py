@@ -14,13 +14,21 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
 from model_site_monitor.core.service import AppError
+from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
 mcp_server = MCPServer(
     "model-site-monitor",
     instructions=(
-        "按项目目录名上传静态站点。目录不存在则新增服务，目录已存在则更新并覆盖该服务。"
+        "静态站点用上传静态项目。Node 和 Go 的 Web 工程用上传 Web 工程，"
+        "包内必须有 app.json，并且已经可以启动，服务器不会执行 npm install 或 go build。"
+        "目录不存在则新增，目录已存在则更新并重启。"
         "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
         "没有说明时，从首页标题或简介自动补上描述。"
+        "部署时先查看 neuraforge-cn 是否已有同名仓库。"
+        "没有仓库则新建，写入 MCP 标识文件，并只推送到 main。"
+        "已有仓库且 main 上有 MCP 标识文件时，再提交并推送到 main。"
+        "已有仓库但没有标识文件时，不向 GitHub 提交，由用户自行提交。"
+        "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
     ),
 )
 
@@ -39,6 +47,7 @@ def deploy_static_project(
     异常：名称、压缩包或大小不合法时抛出 ValueError。
     description 可直接给描述。note 放用户的自然语言，例如「描述：智慧园区三维展示」。
     两者都空时，从首页标题、简介或 README 自动识别。
+    需要向 GitHub 提交时，note 或 description 会作为本次功能变更说明。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
@@ -61,13 +70,72 @@ def deploy_static_project(
         "root_path": result.root_path,
         "description": result.description,
         "entries": [{"name": name, "url": url} for name, url in result.entries],
+        "github_url": result.github_url,
     }
+
+
+@mcp_server.tool(title="上传 Web 工程")
+def deploy_web_project(
+    project_name: str,
+    archive_base64: str,
+    description: str = "",
+    note: str = "",
+) -> dict[str, object]:
+    """上传一个 Node 或 Go 的 Web 工程，并按目录名判断新增或更新。
+
+    输入：项目目录名、zip 的 base64、显式描述、用户原话。
+    输出：action 为 create 或 update、对外入口、运行类型和状态。
+    异常：名称、压缩包或启动失败时抛出 ValueError。
+    zip 根目录需要 app.json。runtime 为 node 或 go。
+    Node 的 command 形如 ["node", "server.js"]，包内已包含可运行文件。
+    Go 的 command 形如 ["./app"]，app 必须是 Linux 可执行文件。
+    进程监听环境变量 PORT，对外地址是 /s/项目名/。
+    """
+    payload = _decode_archive(archive_base64)
+    settings = get_settings()
+    if len(payload) > settings.upload_max_bytes:
+        raise ValueError("压缩包超过大小限制")
+    temp_dir = Path(settings.data_dir) / "upload"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    package_path = temp_dir / "mcp-web.zip"
+    try:
+        package_path.write_bytes(payload)
+        result = deploy_web_archive(project_name, package_path, description, note)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
+    finally:
+        package_path.unlink(missing_ok=True)
+    return {
+        "action": result.action,
+        "project_name": result.project_name,
+        "public_url": result.public_url,
+        "root_path": result.root_path,
+        "description": result.description,
+        "entries": [{"name": name, "url": url} for name, url in result.entries],
+        "runtime": _runtime_of(result.project_name),
+        "status": "running",
+        "github_url": result.github_url,
+    }
+
+
+def _runtime_of(name: str) -> str:
+    """从刚发布的工程列表里取运行类型。"""
+    for item in list_web_projects():
+        if item["project_name"] == name:
+            return str(item["runtime"])
+    return ""
 
 
 @mcp_server.tool(title="列出静态项目")
 def list_static_services() -> list[dict[str, object]]:
-    """列出已经部署的静态服务入口。"""
-    return list_static_projects()
+    """列出已经部署的静态站点和 Web 工程。"""
+    rows: list[dict[str, object]] = list_static_projects()
+    for item in rows:
+        item["kind"] = "static"
+        item["runtime"] = ""
+        item["status"] = ""
+    rows.extend(list_web_projects())
+    return rows
 
 
 class _BearerGate:
