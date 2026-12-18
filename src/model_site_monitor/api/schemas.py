@@ -26,6 +26,13 @@ class UserView(BaseModel):
     username: str
 
 
+class EntryView(BaseModel):
+    """一个可访问页面。"""
+
+    name: str
+    url: str
+
+
 class SiteView(BaseModel):
     """项目列表项。"""
 
@@ -35,6 +42,8 @@ class SiteView(BaseModel):
     server_name: str
     source: str
     public_url: str
+    description: str = ""
+    entries: list["EntryView"] = Field(default_factory=list)
     file_count: int
     model_count: int
     total_bytes: int

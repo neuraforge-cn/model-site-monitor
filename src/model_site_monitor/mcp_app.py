@@ -17,17 +17,28 @@ from model_site_monitor.core.service import AppError
 
 mcp_server = MCPServer(
     "model-site-monitor",
-    instructions="按项目目录名上传静态站点。目录不存在则新增服务，目录已存在则更新并覆盖该服务。",
+    instructions=(
+        "按项目目录名上传静态站点。目录不存在则新增服务，目录已存在则更新并覆盖该服务。"
+        "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
+        "没有说明时，从首页标题或简介自动补上描述。"
+    ),
 )
 
 
 @mcp_server.tool(title="上传静态项目")
-def deploy_static_project(project_name: str, archive_base64: str) -> dict[str, str]:
+def deploy_static_project(
+    project_name: str,
+    archive_base64: str,
+    description: str = "",
+    note: str = "",
+) -> dict[str, object]:
     """上传一个静态站点 zip，并按目录名判断新增或更新。
 
-    输入：项目目录名，以及 zip 内容的 base64。
-    输出：action 为 create 或 update，以及对外入口。
+    输入：项目目录名、zip 的 base64、显式描述、用户原话。
+    输出：action 为 create 或 update、对外入口和项目描述。
     异常：名称、压缩包或大小不合法时抛出 ValueError。
+    description 可直接给描述。note 放用户的自然语言，例如「描述：智慧园区三维展示」。
+    两者都空时，从首页标题、简介或 README 自动识别。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
@@ -38,7 +49,7 @@ def deploy_static_project(project_name: str, archive_base64: str) -> dict[str, s
     package_path = temp_dir / "mcp-project.zip"
     try:
         package_path.write_bytes(payload)
-        result = deploy_static_archive(project_name, package_path)
+        result = deploy_static_archive(project_name, package_path, description, note)
     except AppError as exc:
         raise ValueError(exc.message) from exc
     finally:
@@ -48,11 +59,13 @@ def deploy_static_project(project_name: str, archive_base64: str) -> dict[str, s
         "project_name": result.project_name,
         "public_url": result.public_url,
         "root_path": result.root_path,
+        "description": result.description,
+        "entries": [{"name": name, "url": url} for name, url in result.entries],
     }
 
 
 @mcp_server.tool(title="列出静态项目")
-def list_static_services() -> list[dict[str, str]]:
+def list_static_services() -> list[dict[str, object]]:
     """列出已经部署的静态服务入口。"""
     return list_static_projects()
 

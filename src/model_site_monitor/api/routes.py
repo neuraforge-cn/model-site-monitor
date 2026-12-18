@@ -1,9 +1,13 @@
 """HTTP 接口。只提供项目入口列表。"""
 
+from pathlib import Path
+
 from fastapi import APIRouter
 
-from model_site_monitor.api.schemas import Result, SiteView
+from model_site_monitor.api.schemas import EntryView, Result, SiteView
 from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.description import project_description
+from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.service import list_sites
 from model_site_monitor.db.models import Site
 
@@ -34,6 +38,8 @@ def _site_view(site: Site) -> SiteView:
         model_count=site.model_count,
         total_bytes=site.total_bytes,
         public_url=_public_url(site.name),
+        description=project_description(Path(site.root_path)),
+        entries=[EntryView(name=item["name"], url=item["url"]) for item in project_entries(Path(site.root_path), _public_url(site.name))],
         scanned_at=site.scanned_at,
     )
 
