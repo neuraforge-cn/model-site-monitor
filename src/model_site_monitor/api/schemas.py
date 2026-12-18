@@ -43,6 +43,9 @@ class SiteView(BaseModel):
     source: str
     public_url: str
     description: str = ""
+    kind: str = "static"
+    runtime: str = ""
+    status: str = ""
     entries: list["EntryView"] = Field(default_factory=list)
     file_count: int
     model_count: int

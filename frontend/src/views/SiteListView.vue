@@ -32,7 +32,7 @@
       <section v-for="site in sites" :id="'site-' + site.id" :key="site.id" class="project">
         <header class="project-head">
           <div>
-            <p v-if="present(site).code" class="code">{{ present(site).code }}</p>
+            <p v-if="catalog(site)" class="code">{{ catalog(site) }}</p>
             <div class="title-row">
               <h2>{{ present(site).title }}</h2>
               <p class="count">{{ site.entries.length }} 个入口</p>
@@ -84,6 +84,15 @@ function present(site) {
     return { title: description, subtitle: '', code }
   }
   return { title: code, subtitle: description, code: '' }
+}
+
+function catalog(site) {
+  const parts = []
+  if (site.runtime === 'node') parts.push('Node')
+  if (site.runtime === 'go') parts.push('Go')
+  if (site.status && site.status !== 'running') parts.push('未就绪')
+  if (present(site).code) parts.push(present(site).code)
+  return parts.join(' · ')
 }
 
 function entryLabel(entry, entries) {

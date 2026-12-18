@@ -31,6 +31,17 @@ class Settings(BaseSettings):
     )
 
     project_root: str = Field(default="/www/wwwroot/projects", description="Nginx 静态根目录，一级子目录是一个项目")
+    app_root: str = Field(default="/www/wwwroot/apps", description="Node 和 Go 工程目录，不对外直接暴露文件")
+    node_bin: str = Field(default="node", description="Node 可执行文件，填命令名或绝对路径")
+    app_user: str = Field(default="siteapp", description="Web 工程的运行用户")
+    nginx_bin: str = Field(default="/www/server/nginx/sbin/nginx", description="Nginx 可执行文件")
+    nginx_app_conf: str = Field(
+        default="/www/server/nginx/conf/site-apps.conf",
+        description="Web 工程反代片段，由程序整文件生成",
+    )
+    app_port_start: int = Field(default=18080, ge=1024, le=65535, description="Web 工程本机端口起始")
+    app_port_end: int = Field(default=18179, ge=1024, le=65535, description="Web 工程本机端口结束")
+    app_unpack_max_bytes: int = Field(default=83886080, ge=1, description="Web 工程解压后上限，字节")
     project_public_base: str = Field(
         default="http://8.145.62.249:9410/p",
         description="项目对外访问前缀，后面拼接项目目录名",
@@ -48,6 +59,13 @@ class Settings(BaseSettings):
     upload_max_bytes: int = Field(default=524288000, ge=1, description="单个项目压缩包上限，字节")
     mcp_token: str = Field(default="", description="MCP 接入令牌，请求头 Authorization: Bearer")
     mcp_max_body_bytes: int = Field(default=134217728, ge=1024, description="MCP 请求体上限，字节")
+    github_token: str = Field(default="", description="推送到 GitHub 组织的令牌，只从环境变量读取")
+    github_org: str = Field(default="neuraforge-cn", description="MCP 发布的目标组织")
+    github_author_name: str = Field(default="范江奇", description="MCP 提交使用的作者名，不改全局 Git 配置")
+    github_author_email: str = Field(
+        default="fanjiangqi@cmict.chinamobile.com",
+        description="MCP 提交使用的作者邮箱，不改全局 Git 配置",
+    )
 
     @property
     def database_path(self) -> Path:

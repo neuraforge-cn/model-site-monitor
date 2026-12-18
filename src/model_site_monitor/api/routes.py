@@ -9,6 +9,7 @@ from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.description import project_description
 from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.service import list_sites
+from model_site_monitor.core.webapp import list_web_projects
 from model_site_monitor.db.models import Site
 
 router = APIRouter(prefix="/api")
@@ -23,6 +24,8 @@ def ok(data: object | None = None, message: str = "ok") -> Result:
 def sites() -> Result:
     """列出已扫描到的项目入口。"""
     payload = [_site_view(item).model_dump() for item in list_sites()]
+    payload.extend(_web_view(item) for item in list_web_projects())
+    payload.sort(key=lambda item: str(item["name"]))
     return ok(payload)
 
 
@@ -42,6 +45,28 @@ def _site_view(site: Site) -> SiteView:
         entries=[EntryView(name=item["name"], url=item["url"]) for item in project_entries(Path(site.root_path), _public_url(site.name))],
         scanned_at=site.scanned_at,
     )
+
+
+def _web_view(item: dict[str, object]) -> dict[str, object]:
+    """把 Web 工程整理成和静态站点相同的列表项。"""
+    entries = item["entries"]
+    return SiteView(
+        id=int(item["id"]),
+        name=str(item["project_name"]),
+        root_path=str(item["root_path"]),
+        server_name="",
+        source="web",
+        file_count=0,
+        model_count=0,
+        total_bytes=0,
+        public_url=str(item["public_url"]),
+        description=str(item["description"]),
+        kind="web",
+        runtime=str(item["runtime"]),
+        status=str(item["status"]),
+        entries=[EntryView(name=entry["name"], url=entry["url"]) for entry in entries],
+        scanned_at=None,
+    ).model_dump()
 
 
 def _public_url(name: str) -> str:
