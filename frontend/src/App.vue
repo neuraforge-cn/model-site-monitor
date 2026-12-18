@@ -13,9 +13,14 @@ body,
 }
 body {
   margin: 0;
-  background: #f5f7fa;
-  color: #1f2329;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #f3f0ea;
+  color: #17202a;
+  font-family: "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-text-size-adjust: 100%;
+}
+
+::selection {
+  background: #e7d7b8;
+  color: #17202a;
 }
 </style>

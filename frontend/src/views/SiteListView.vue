@@ -1,28 +1,59 @@
 <template>
-  <div class="page">
-    <header class="header">
-      <h1>模型站点</h1>
-    </header>
-    <main class="content">
-      <p v-if="errorText" class="hint error">{{ errorText }}</p>
-      <p v-else-if="loaded && sites.length === 0" class="hint">还没有可访问的项目</p>
-      <ul v-else class="list">
-        <li v-for="site in sites" :key="site.id">
-          <article class="entry">
-            <h2 class="name">{{ site.name }}</h2>
-            <p class="desc">{{ site.description || '暂无描述' }}</p>
-            <div v-for="entry in site.entries" :key="entry.url" class="link">
-              <a class="url" :href="entry.url">{{ entry.url }}</a>
-              <div class="actions">
-                <a class="open" :href="entry.url">{{ entry.name }}</a>
-                <button type="button" class="copy" @click="copyLink(entry.url)">
-                  {{ copiedKey === entry.url ? '已复制' : '复制链接' }}
-                </button>
-              </div>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 36 36" aria-hidden="true">
+          <rect x="5" y="7" width="26" height="22" stroke="currentColor" stroke-width="1.5" />
+          <path d="M18 7v22" stroke="currentColor" stroke-width="1.5" />
+        </svg>
+        <div>
+          <strong>服务站点</strong>
+          <span>服务门户</span>
+        </div>
+      </div>
+      <nav v-if="sites.length" class="nav" aria-label="服务">
+        <a v-for="site in sites" :key="site.id" :href="'#site-' + site.id">
+          <span>{{ present(site).title }}</span>
+          <em>{{ site.entries.length }}</em>
+        </a>
+      </nav>
+    </aside>
+
+    <main class="canvas">
+      <header class="intro">
+        <h1>服务目录</h1>
+        <p v-if="loaded && !errorText" class="lead">{{ sites.length }} 个已发布服务</p>
+      </header>
+
+      <p v-if="errorText" class="state error">{{ errorText }}</p>
+      <p v-else-if="loaded && sites.length === 0" class="state">还没有发布的服务</p>
+      <p v-if="copyError" class="state error">{{ copyError }}</p>
+
+      <section v-for="site in sites" :id="'site-' + site.id" :key="site.id" class="project">
+        <header class="project-head">
+          <div>
+            <p v-if="present(site).code" class="code">{{ present(site).code }}</p>
+            <div class="title-row">
+              <h2>{{ present(site).title }}</h2>
+              <p class="count">{{ site.entries.length }} 个入口</p>
             </div>
-          </article>
-        </li>
-      </ul>
+            <p v-if="present(site).subtitle" class="subtitle">{{ present(site).subtitle }}</p>
+          </div>
+        </header>
+
+        <ol class="directory">
+          <li v-for="(entry, index) in site.entries" :key="entry.url">
+            <span class="index">{{ pad(index) }}</span>
+            <a class="meta" :href="entry.url">
+              <span class="entry-name">{{ entryLabel(entry, site.entries) }}</span>
+              <span class="path" :title="entry.url">{{ entryPath(entry.url) }}</span>
+            </a>
+            <button type="button" class="copy" @click="copyLink(entry.url)">
+              {{ copiedKey === entry.url ? '已复制' : '复制链接' }}
+            </button>
+          </li>
+        </ol>
+      </section>
     </main>
   </div>
 </template>
@@ -34,9 +65,45 @@ import { fetchSites } from '../api'
 const sites = ref([])
 const loaded = ref(false)
 const errorText = ref('')
+const copyError = ref('')
 const copiedKey = ref('')
 let timer = 0
 let copiedTimer = 0
+
+function present(site) {
+  const description = (site.description || '').trim()
+  const code = site.name || ''
+  if (!description || description === code) {
+    return { title: code, subtitle: '', code: '' }
+  }
+  const matched = description.match(/^(.{2,18})[:：]\s*(.+)$/)
+  if (matched) {
+    return { title: matched[1].trim(), subtitle: matched[2].trim(), code }
+  }
+  if ([...description].length <= 18) {
+    return { title: description, subtitle: '', code }
+  }
+  return { title: code, subtitle: description, code: '' }
+}
+
+function entryLabel(entry, entries) {
+  if (entry.name !== '进入') {
+    return entry.name
+  }
+  return entries.length === 1 ? '首页' : '页面'
+}
+
+function pad(index) {
+  return String(index + 1).padStart(2, '0')
+}
+
+function entryPath(url) {
+  try {
+    return new URL(url).pathname
+  } catch (error) {
+    return url
+  }
+}
 
 async function load() {
   try {
@@ -50,6 +117,7 @@ async function load() {
 }
 
 async function copyLink(url) {
+  copyError.value = ''
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(url)
@@ -62,7 +130,7 @@ async function copyLink(url) {
       copiedKey.value = ''
     }, 2000)
   } catch (error) {
-    errorText.value = '复制失败，请长按链接手动复制'
+    copyError.value = '复制失败，请长按链接手动复制'
   }
 }
 
@@ -93,146 +161,317 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.page {
+.shell {
   min-height: 100vh;
   min-height: 100dvh;
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
-.header {
-  padding: calc(14px + env(safe-area-inset-top)) 16px 14px;
-  background: #1677ff;
-  color: #fff;
-}
-
-.header h1 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.content {
-  width: min(960px, 100%);
-  margin: 0 auto;
-  padding: 12px;
-  box-sizing: border-box;
-}
-
-.list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: 248px minmax(0, 1fr);
+}
+
+.rail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  padding: 28px 20px;
+  background: #12181f;
+  color: #f3eee6;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
   gap: 12px;
+  padding: 0 8px;
 }
 
-.entry {
+.mark {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  color: #c6a36a;
+}
+
+.brand strong,
+.brand span {
+  display: block;
+}
+
+.brand strong {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+}
+
+.brand span {
+  margin-top: 2px;
+  color: rgba(243, 238, 230, 0.62);
+  font-size: 12px;
+  letter-spacing: 0.16em;
+}
+
+.nav {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-height: 72px;
-  padding: 16px;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.08);
+  min-height: 0;
+  overflow: auto;
 }
 
-.name {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
+.nav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 8px;
+  border-top: 1px solid rgba(243, 238, 230, 0.08);
+  color: rgba(243, 238, 230, 0.78);
+  font-size: 13px;
   line-height: 1.4;
-  color: #1f2329;
-  overflow-wrap: anywhere;
-}
-
-.link {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.open,
-.copy {
-  min-height: 44px;
-  border: 0;
-  border-radius: 8px;
-  padding: 0 16px;
-  font-size: 15px;
-  line-height: 44px;
-  text-align: center;
   text-decoration: none;
 }
 
-.open {
-  flex: 1;
-  background: #1677ff;
-  color: #fff;
+.nav a:hover {
+  color: #f3eee6;
+}
+
+.nav span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav em {
+  flex: none;
+  color: #c6a36a;
+  font-style: normal;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas {
+  box-sizing: border-box;
+  width: min(920px, 100%);
+  padding: 36px 48px 72px;
+}
+
+.intro {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+h1 {
+  margin: 0;
+  color: #17202a;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+}
+
+.lead {
+  margin: 0;
+  color: #8d867c;
+  font-size: 13px;
+}
+
+.project {
+  scroll-margin-top: 24px;
+  background: #fffdfb;
+  border: 1px solid #e5ddd2;
+  border-radius: 2px;
+  padding: 22px 28px 8px;
+}
+
+.project + .project {
+  margin-top: 16px;
+}
+
+.code {
+  margin: 0;
+  color: #8a6232;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.project-head h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+}
+
+.count {
+  flex: none;
+  margin: 0;
+  color: #8d867c;
+  font-size: 12px;
+}
+
+.subtitle {
+  display: -webkit-box;
+  margin: 8px 0 0;
+  overflow: hidden;
+  color: #5e584f;
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.directory {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+}
+
+.directory li {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 0 -8px;
+  padding: 14px 8px;
+  border-top: 1px solid #eee7de;
+}
+
+.directory li:hover {
+  background: #faf6f0;
+}
+
+.index {
+  color: #c6a36a;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+
+.meta {
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.entry-name {
+  display: block;
+  color: #17202a;
+  font-size: 16px;
+  font-weight: 630;
+  line-height: 1.4;
+}
+
+.path {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: #8a847b;
+  font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .copy {
-  background: #e8f1ff;
-  color: #1677ff;
-}
-
-.desc {
-  margin: 0;
-  color: #5c6370;
-  font-size: 14px;
-  line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-
-.url {
+  border: 0;
+  padding: 8px 0;
+  background: transparent;
+  color: #6f695f;
+  font: inherit;
   font-size: 13px;
-  line-height: 1.5;
-  color: #1677ff;
-  overflow-wrap: anywhere;
+  line-height: 1;
+  cursor: pointer;
 }
 
-.hint {
-  margin: 48px 8px;
-  text-align: center;
+.directory li:hover .entry-name,
+.copy:hover {
+  color: #8a6232;
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid #17202a;
+  outline-offset: 3px;
+}
+
+.state {
+  margin: 0 0 16px;
+  color: #6f695f;
   font-size: 15px;
-  line-height: 1.6;
-  color: #8c8c8c;
 }
 
 .error {
-  color: #cf1322;
+  color: #9f2d2d;
 }
 
-@media (min-width: 768px) {
-  .content {
-    padding: 24px;
+@media (max-width: 860px) {
+  .shell {
+    grid-template-columns: 1fr;
   }
 
-  .list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .rail {
+    position: sticky;
+    z-index: 2;
+    gap: 14px;
+    height: auto;
+    padding: calc(14px + env(safe-area-inset-top)) 16px 12px;
   }
 
-  .open,
+  .nav {
+    flex-direction: row;
+    overflow-x: auto;
+    border-top: 1px solid rgba(243, 238, 230, 0.08);
+  }
+
+  .nav a {
+    flex: none;
+    max-width: 180px;
+    border-top: 0;
+    border-right: 1px solid rgba(243, 238, 230, 0.08);
+  }
+
+  .canvas {
+    width: 100%;
+    padding: 20px 16px calc(28px + env(safe-area-inset-bottom));
+  }
+
+  .project {
+    scroll-margin-top: 132px;
+    padding: 18px 16px 8px;
+  }
+
+  .project-head h2 {
+    font-size: 20px;
+  }
+
+  .directory li {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    padding: 12px 4px;
+  }
+
   .copy {
-    flex: 0 0 auto;
-    min-width: 112px;
-  }
-}
-
-@media (min-width: 1100px) {
-  .list {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    min-height: 32px;
+    padding: 0;
+    line-height: 32px;
   }
 }
 </style>
