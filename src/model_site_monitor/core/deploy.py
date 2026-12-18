@@ -9,6 +9,8 @@ from pathlib import Path
 from loguru import logger
 
 from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.description import project_description, remember_description
+from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.service import AppError, get_site, run_scan
 
 _deploy_lock = threading.Lock()
@@ -22,9 +24,11 @@ class DeployResult:
     project_name: str
     public_url: str
     root_path: str
+    description: str
+    entries: tuple[tuple[str, str], ...]
 
 
-def list_static_projects() -> list[dict[str, str]]:
+def list_static_projects() -> list[dict[str, object]]:
     """列出静态根目录下的一级项目。
 
     输出：项目名、对外入口和目录路径。隐藏目录不返回。
@@ -34,25 +38,33 @@ def list_static_projects() -> list[dict[str, str]]:
     public_base = settings.project_public_base.rstrip("/")
     if not root.is_dir():
         return []
-    rows: list[dict[str, str]] = []
+    rows: list[dict[str, object]] = []
     for child in sorted(root.iterdir(), key=lambda item: item.name):
         if not child.is_dir() or child.name.startswith("."):
             continue
+        public_url = f"{public_base}/{child.name}/"
         rows.append(
             {
                 "project_name": child.name,
-                "public_url": f"{public_base}/{child.name}/",
+                "description": project_description(child),
+                "public_url": public_url,
+                "entries": project_entries(child, public_url),
                 "root_path": str(child.resolve()),
             }
         )
     return rows
 
 
-def deploy_static_archive(project_name: str, package_path: Path) -> DeployResult:
+def deploy_static_archive(
+    project_name: str,
+    package_path: Path,
+    description: str = "",
+    note: str = "",
+) -> DeployResult:
     """按目录名部署静态项目。目录不存在为新增，已存在为更新。
 
-    输入：项目目录名、已落盘的 zip 路径。
-    输出：新增或更新，以及对外入口。
+    输入：项目目录名、已落盘的 zip 路径、显式描述、自然语言说明。
+    输出：新增或更新、对外入口和项目描述。
     异常：名称不合法、包损坏或超出大小时抛出 AppError。
     """
     with _deploy_lock:
@@ -67,12 +79,17 @@ def deploy_static_archive(project_name: str, package_path: Path) -> DeployResult
             raise AppError(400, "同名路径不是目录")
         action = "update" if target.is_dir() else "create"
         deploy_project(name, package_path, overwrite=True)
+        summary = remember_description(target, description, note)
         public_base = settings.project_public_base.rstrip("/")
+        public_url = f"{public_base}/{name}/"
+        entries = tuple((item["name"], item["url"]) for item in project_entries(target, public_url))
         return DeployResult(
             action=action,
             project_name=name,
-            public_url=f"{public_base}/{name}/",
+            public_url=public_url,
             root_path=str(target),
+            description=summary,
+            entries=entries,
         )
 
 

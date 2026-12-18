@@ -8,10 +8,19 @@
       <p v-else-if="loaded && sites.length === 0" class="hint">还没有可访问的项目</p>
       <ul v-else class="list">
         <li v-for="site in sites" :key="site.id">
-          <a class="entry" :href="site.public_url">
-            <span class="name">{{ site.name }}</span>
-            <span class="url">{{ site.public_url }}</span>
-          </a>
+          <article class="entry">
+            <h2 class="name">{{ site.name }}</h2>
+            <p class="desc">{{ site.description || '暂无描述' }}</p>
+            <div v-for="entry in site.entries" :key="entry.url" class="link">
+              <a class="url" :href="entry.url">{{ entry.url }}</a>
+              <div class="actions">
+                <a class="open" :href="entry.url">{{ entry.name }}</a>
+                <button type="button" class="copy" @click="copyLink(entry.url)">
+                  {{ copiedKey === entry.url ? '已复制' : '复制链接' }}
+                </button>
+              </div>
+            </div>
+          </article>
         </li>
       </ul>
     </main>
@@ -25,7 +34,9 @@ import { fetchSites } from '../api'
 const sites = ref([])
 const loaded = ref(false)
 const errorText = ref('')
+const copiedKey = ref('')
 let timer = 0
+let copiedTimer = 0
 
 async function load() {
   try {
@@ -38,6 +49,38 @@ async function load() {
   }
 }
 
+async function copyLink(url) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(url)
+    } else {
+      copyWithInput(url)
+    }
+    copiedKey.value = url
+    window.clearTimeout(copiedTimer)
+    copiedTimer = window.setTimeout(() => {
+      copiedKey.value = ''
+    }, 2000)
+  } catch (error) {
+    errorText.value = '复制失败，请长按链接手动复制'
+  }
+}
+
+function copyWithInput(url) {
+  const input = document.createElement('textarea')
+  input.value = url
+  input.setAttribute('readonly', 'readonly')
+  input.style.position = 'fixed'
+  input.style.left = '-9999px'
+  document.body.appendChild(input)
+  input.select()
+  const copied = document.execCommand('copy')
+  document.body.removeChild(input)
+  if (!copied) {
+    throw new Error('copy failed')
+  }
+}
+
 onMounted(() => {
   load()
   timer = window.setInterval(load, 5000)
@@ -45,6 +88,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.clearInterval(timer)
+  window.clearTimeout(copiedTimer)
 })
 </script>
 
@@ -87,24 +131,67 @@ onUnmounted(() => {
 .entry {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-height: 72px;
   padding: 16px;
   border-radius: 12px;
   background: #fff;
   box-shadow: 0 1px 2px rgba(31, 35, 41, 0.08);
-  text-decoration: none;
-  color: inherit;
-}
-
-.entry:active {
-  background: #f0f5ff;
 }
 
 .name {
+  margin: 0;
   font-size: 17px;
   font-weight: 600;
   line-height: 1.4;
+  color: #1f2329;
+  overflow-wrap: anywhere;
+}
+
+.link {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.open,
+.copy {
+  min-height: 44px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 16px;
+  font-size: 15px;
+  line-height: 44px;
+  text-align: center;
+  text-decoration: none;
+}
+
+.open {
+  flex: 1;
+  background: #1677ff;
+  color: #fff;
+}
+
+.copy {
+  background: #e8f1ff;
+  color: #1677ff;
+}
+
+.desc {
+  margin: 0;
+  color: #5c6370;
+  font-size: 14px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
@@ -134,6 +221,12 @@ onUnmounted(() => {
 
   .list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .open,
+  .copy {
+    flex: 0 0 auto;
+    min-width: 112px;
   }
 }
 

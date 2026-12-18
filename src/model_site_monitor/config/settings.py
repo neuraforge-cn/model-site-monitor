@@ -32,7 +32,7 @@ class Settings(BaseSettings):
 
     project_root: str = Field(default="/www/wwwroot/projects", description="Nginx 静态根目录，一级子目录是一个项目")
     project_public_base: str = Field(
-        default="http://8.145.62.249/p",
+        default="http://8.145.62.249:9410/p",
         description="项目对外访问前缀，后面拼接项目目录名",
     )
     www_root: str = Field(default="/www/wwwroot", description="宝塔网站根目录")
