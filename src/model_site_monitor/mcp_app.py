@@ -14,6 +14,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
 from model_site_monitor.core.github_publish import list_github_commits, pull_github_project
+from model_site_monitor.core.json_file import read_project_json, update_project_json
 from model_site_monitor.core.service import AppError
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
@@ -32,7 +33,8 @@ mcp_server = MCPServer(
         "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
         "拉取代码前，先查询 neuraforge-cn 仓库 main 的提交记录，和本地提交号比对。"
         "确认需要更新后，再按项目名拉取 main，并以 zip 的 base64 回传。"
-        "覆盖写入项目 JSON 时，向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
+        "覆盖写入项目 JSON 时，可向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
+        "读取已发布项目的 JSON 时，使用读取项目 JSON 工具，只支持 JSON 文件。"
     ),
 )
 
@@ -162,6 +164,36 @@ def _runtime_of(name: str) -> str:
         if item["project_name"] == name:
             return str(item["runtime"])
     return ""
+
+
+@mcp_server.tool(title="写入项目 JSON")
+def write_published_json(project_name: str, path: str, content: str) -> dict[str, object]:
+    """覆盖写入已发布项目中的 JSON 文件。文件不存在时创建。
+
+    输入：项目名、相对路径、JSON 字符串。
+    输出：是否新建，以及写入后的规范 JSON。
+    异常：路径非法或 JSON 不规范时抛出 ValueError。
+    只支持 JSON 文件。
+    """
+    try:
+        return update_project_json(project_name, path, content)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
+
+
+@mcp_server.tool(title="读取项目 JSON")
+def read_published_json(project_name: str, path: str) -> dict[str, object]:
+    """读取已发布到服务器上的项目 JSON 文件。
+
+    输入：项目名、相对路径。
+    输出：项目名、相对路径和解析后的 JSON 内容。
+    异常：文件不存在、不是 JSON 或内容不规范时抛出 ValueError。
+    只支持 JSON 文件。
+    """
+    try:
+        return read_project_json(project_name, path)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
 
 
 @mcp_server.tool(title="列出静态项目")
