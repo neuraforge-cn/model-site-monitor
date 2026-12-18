@@ -1,4 +1,4 @@
-"""按项目相对路径覆盖写入 JSON 文件。"""
+"""按项目相对路径读写 JSON 文件。"""
 
 import json
 from pathlib import Path
@@ -9,6 +9,30 @@ from model_site_monitor.core.service import AppError
 
 _MAX_BYTES = 1024 * 1024
 _BLOCKED_NAMES = {".mcp-publish.json"}
+
+
+def read_project_json(project_name: str, relative_path: str) -> dict[str, object]:
+    """读取已发布项目中的 JSON 文件。
+
+    输入：项目名、相对路径。
+    输出：项目名、相对路径和解析后的 JSON 内容。
+    异常：项目或文件不存在、路径非法或 JSON 不规范时抛出 AppError。
+    """
+    name = _safe_name(project_name)
+    root = _project_root(name)
+    target = _safe_json_path(root, relative_path)
+    if not target.is_file():
+        raise AppError(404, "JSON 文件不存在")
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise AppError(500, "读取 JSON 文件失败") from exc
+    payload = _parse_json(text, "文件不是规范 JSON")
+    return {
+        "project_name": name,
+        "path": target.relative_to(root).as_posix(),
+        "content": payload,
+    }
 
 
 def update_project_json(project_name: str, relative_path: str, content: str) -> dict[str, object]:
@@ -63,9 +87,9 @@ def _safe_json_path(root: Path, relative_path: str) -> Path:
     if any(part in {"", ".", ".."} for part in parts):
         raise AppError(400, "文件相对路径不合法")
     if any(part == ".git" for part in parts):
-        raise AppError(400, "不能更新该路径")
+        raise AppError(400, "不能访问该路径")
     if parts[-1] in _BLOCKED_NAMES or not parts[-1].lower().endswith(".json"):
-        raise AppError(400, "只能更新 JSON 文件")
+        raise AppError(400, "只能读写 JSON 文件")
     target = (root / raw).resolve()
     if root not in target.parents:
         raise AppError(400, "文件相对路径不合法")
