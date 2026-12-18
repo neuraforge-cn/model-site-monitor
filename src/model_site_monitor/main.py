@@ -16,6 +16,7 @@ from model_site_monitor.api.schemas import Result
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.service import AppError, ensure_admin, run_scan
 from model_site_monitor.db.session import init_db
+from model_site_monitor.mcp_app import mcp_http_app, mcp_server
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -33,14 +34,35 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(run_scan, settings)
     except Exception as exc:
         logger.exception("启动扫描失败 error={}", exc)
-    stop = asyncio.Event()
-    task = asyncio.create_task(_scan_loop(stop))
-    yield
-    stop.set()
-    await task
+    # 挂载的 MCP 子应用不会自己启动会话管理器
+    async with mcp_server.session_manager.run():
+        stop = asyncio.Event()
+        task = asyncio.create_task(_scan_loop(stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            await task
 
 
 app = FastAPI(title="模型站点监测", docs_url=None, redoc_url=None, lifespan=lifespan)
+class _McpPathAlias:
+    """把 /mcp 改写成 /mcp/，避免 POST 被斜杠重定向拒掉。"""
+
+    def __init__(self, app):
+        """保存下游应用。"""
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        """只改写精确的 /mcp 路径。"""
+        if scope["type"] == "http" and scope.get("path") == "/mcp":
+            scope = dict(scope)
+            scope["path"] = "/mcp/"
+            if isinstance(scope.get("raw_path"), (bytes, bytearray)):
+                scope["raw_path"] = b"/mcp/"
+        await self.app(scope, receive, send)
+
+
 app.add_middleware(
     SessionMiddleware,
     secret_key=get_settings().session_secret,
@@ -49,7 +71,9 @@ app.add_middleware(
     same_site="lax",
     https_only=False,
 )
+app.add_middleware(_McpPathAlias)
 app.include_router(router)
+app.mount("/mcp", mcp_http_app)
 
 
 @app.get("/health")

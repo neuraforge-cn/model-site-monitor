@@ -1,13 +1,79 @@
 """把上传的项目压缩包部署到固定静态根目录。"""
 
 import shutil
+import threading
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
 
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.service import AppError, get_site, run_scan
+
+_deploy_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class DeployResult:
+    """一次静态项目部署的结果。"""
+
+    action: str
+    project_name: str
+    public_url: str
+    root_path: str
+
+
+def list_static_projects() -> list[dict[str, str]]:
+    """列出静态根目录下的一级项目。
+
+    输出：项目名、对外入口和目录路径。隐藏目录不返回。
+    """
+    settings = get_settings()
+    root = Path(settings.project_root)
+    public_base = settings.project_public_base.rstrip("/")
+    if not root.is_dir():
+        return []
+    rows: list[dict[str, str]] = []
+    for child in sorted(root.iterdir(), key=lambda item: item.name):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        rows.append(
+            {
+                "project_name": child.name,
+                "public_url": f"{public_base}/{child.name}/",
+                "root_path": str(child.resolve()),
+            }
+        )
+    return rows
+
+
+def deploy_static_archive(project_name: str, package_path: Path) -> DeployResult:
+    """按目录名部署静态项目。目录不存在为新增，已存在为更新。
+
+    输入：项目目录名、已落盘的 zip 路径。
+    输出：新增或更新，以及对外入口。
+    异常：名称不合法、包损坏或超出大小时抛出 AppError。
+    """
+    with _deploy_lock:
+        settings = get_settings()
+        name = _safe_name(project_name)
+        root = Path(settings.project_root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        target = (root / name).resolve()
+        if root not in target.parents:
+            raise AppError(400, "项目名称不合法")
+        if target.exists() and not target.is_dir():
+            raise AppError(400, "同名路径不是目录")
+        action = "update" if target.is_dir() else "create"
+        deploy_project(name, package_path, overwrite=True)
+        public_base = settings.project_public_base.rstrip("/")
+        return DeployResult(
+            action=action,
+            project_name=name,
+            public_url=f"{public_base}/{name}/",
+            root_path=str(target),
+        )
 
 
 def deploy_project(project_name: str, package_path: Path, overwrite: bool) -> str:
@@ -66,7 +132,9 @@ def delete_project(site_id: int) -> None:
 def _safe_name(project_name: str) -> str:
     """校验项目目录名，禁止路径分隔符。"""
     name = project_name.strip()
-    if name in {"", ".", ".."} or "/" in name or "\\" in name or ".." in name:
+    if name in {"", ".", ".."} or name.startswith(".") or "/" in name or "\\" in name or ".." in name:
+        raise AppError(400, "项目名称不合法")
+    if any(ord(char) < 32 for char in name):
         raise AppError(400, "项目名称不合法")
     return name
 

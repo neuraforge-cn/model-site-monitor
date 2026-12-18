@@ -44,8 +44,10 @@ class Settings(BaseSettings):
     session_secret: str = Field(min_length=16, description="登录会话签名密钥")
     admin_username: str = Field(default="admin", min_length=1, description="管理员账号")
     admin_password: str = Field(min_length=8, description="管理员初始口令")
-    scan_interval_seconds: int = Field(default=300, ge=30, le=86400, description="定时扫描间隔秒")
+    scan_interval_seconds: int = Field(default=5, ge=5, le=86400, description="定时扫描间隔秒")
     upload_max_bytes: int = Field(default=524288000, ge=1, description="单个项目压缩包上限，字节")
+    mcp_token: str = Field(default="", description="MCP 接入令牌，请求头 Authorization: Bearer")
+    mcp_max_body_bytes: int = Field(default=134217728, ge=1024, description="MCP 请求体上限，字节")
 
     @property
     def database_path(self) -> Path:
