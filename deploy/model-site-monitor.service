@@ -1,0 +1,15 @@
+[Unit]
+Description=Nginx static site and model monitor
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/www/server/model-site-monitor
+Environment=ENV_FILE=/www/server/model-site-monitor/.env.prod
+Environment=PYTHONPATH=/www/server/model-site-monitor/src
+ExecStart=/www/server/model-site-monitor/.venv/bin/uvicorn model_site_monitor.main:app --host 127.0.0.1 --port 8090 --app-dir /www/server/model-site-monitor/src
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

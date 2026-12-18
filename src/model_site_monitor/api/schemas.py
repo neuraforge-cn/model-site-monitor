@@ -1,0 +1,74 @@
+"""接口请求和响应模型。"""
+
+from datetime import datetime
+
+from pydantic import BaseModel, Field
+
+
+class Result(BaseModel):
+    """统一响应。code 为 0 表示成功。"""
+
+    code: int = 0
+    message: str = "ok"
+    data: object | None = None
+
+
+class LoginRequest(BaseModel):
+    """登录请求。"""
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserView(BaseModel):
+    """当前登录用户。"""
+
+    username: str
+
+
+class SiteView(BaseModel):
+    """项目列表项。"""
+
+    id: int
+    name: str
+    root_path: str
+    server_name: str
+    source: str
+    public_url: str
+    file_count: int
+    model_count: int
+    total_bytes: int
+    scanned_at: datetime | None
+
+
+class AssetView(BaseModel):
+    """文件列表项。"""
+
+    id: int
+    rel_path: str
+    file_name: str
+    extension: str
+    is_model: int
+    size_bytes: int
+    modified_at: datetime
+
+
+class AssetPage(BaseModel):
+    """文件分页。"""
+
+    total: int
+    page: int
+    page_size: int
+    records: list[AssetView]
+
+
+class ScanResult(BaseModel):
+    """一次扫描的站点数。"""
+
+    site_count: int
+
+
+class UploadResult(BaseModel):
+    """上传后的相对路径。"""
+
+    rel_path: str
