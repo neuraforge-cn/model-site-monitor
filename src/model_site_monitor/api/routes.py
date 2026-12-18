@@ -4,15 +4,17 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from model_site_monitor.api.schemas import EntryView, Result, SiteView
+from model_site_monitor.api.schemas import EntryView, JsonFileUpdate, Result, SiteView
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.description import project_description
 from model_site_monitor.core.entries import project_entries
+from model_site_monitor.core.json_file import update_project_json
 from model_site_monitor.core.service import list_sites
 from model_site_monitor.core.webapp import list_web_projects
 from model_site_monitor.db.models import Site
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
+api_router = APIRouter(prefix="/api")
 
 
 def ok(data: object | None = None, message: str = "ok") -> Result:
@@ -20,7 +22,17 @@ def ok(data: object | None = None, message: str = "ok") -> Result:
     return Result(code=0, message=message, data=data)
 
 
-@router.get("/sites", response_model=Result)
+@router.post("/mcp/json", response_model=Result)
+def update_json_file(payload: JsonFileUpdate) -> Result:
+    """覆盖写入项目 JSON 文件。不要求 MCP 令牌。
+
+    输入：项目名、相对路径、JSON 字符串。
+    输出：是否新建，以及写入后的规范 JSON。
+    """
+    return ok(update_project_json(payload.project_name, payload.path, payload.content))
+
+
+@api_router.get("/sites", response_model=Result)
 def sites() -> Result:
     """列出已扫描到的项目入口。"""
     payload = [_site_view(item).model_dump() for item in list_sites()]

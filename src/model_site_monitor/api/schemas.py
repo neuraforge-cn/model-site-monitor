@@ -84,3 +84,11 @@ class UploadResult(BaseModel):
     """上传后的相对路径。"""
 
     rel_path: str
+
+
+class JsonFileUpdate(BaseModel):
+    """覆盖写入项目 JSON 文件。"""
+
+    project_name: str = Field(min_length=1, max_length=64)
+    path: str = Field(min_length=1, max_length=512)
+    content: str = Field(min_length=1)

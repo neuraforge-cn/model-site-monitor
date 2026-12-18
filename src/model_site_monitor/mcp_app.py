@@ -32,6 +32,7 @@ mcp_server = MCPServer(
         "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
         "拉取代码前，先查询 neuraforge-cn 仓库 main 的提交记录，和本地提交号比对。"
         "确认需要更新后，再按项目名拉取 main，并以 zip 的 base64 回传。"
+        "覆盖写入项目 JSON 时，向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
     ),
 )
 
