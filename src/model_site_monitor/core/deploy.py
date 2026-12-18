@@ -1,0 +1,123 @@
+"""把上传的项目压缩包部署到固定静态根目录。"""
+
+import shutil
+import zipfile
+from pathlib import Path
+
+from loguru import logger
+
+from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.service import AppError, get_site, run_scan
+
+
+def deploy_project(project_name: str, package_path: Path, overwrite: bool) -> str:
+    """解压项目包到静态根目录的一级子目录。
+
+    输入：项目名、已落盘的 zip 路径、是否覆盖同名项目。
+    输出：项目目录名。
+    异常：名称不合法、包损坏、超出大小或目标已存在时抛出 AppError。
+    """
+    settings = get_settings()
+    name = _safe_name(project_name)
+    root = Path(settings.project_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / name).resolve()
+    if root not in target.parents:
+        raise AppError(400, "项目名称不合法")
+    if target.exists() and not overwrite:
+        raise AppError(400, "同名项目已存在")
+    # 先解到临时目录，成功后再替换正式目录，避免半截覆盖
+    staging = root / f".deploy-{name}"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
+    try:
+        _extract_zip(package_path, staging, settings.upload_max_bytes)
+        if target.exists():
+            shutil.rmtree(target)
+        staging.rename(target)
+    except Exception:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    logger.info("项目已部署 name={} path={}", name, target)
+    run_scan(settings)
+    return name
+
+
+def delete_project(site_id: int) -> None:
+    """删除一个项目目录。只允许删静态根目录下的一级子目录。"""
+    settings = get_settings()
+    site = get_site(site_id)
+    root = Path(settings.project_root).resolve()
+    target = Path(site.root_path).resolve()
+    if root not in target.parents or target.parent != root:
+        raise AppError(400, "只能删除项目根目录下的项目")
+    if not target.is_dir():
+        raise AppError(404, "项目目录不存在")
+    try:
+        shutil.rmtree(target)
+    except OSError as exc:
+        logger.error("删除项目失败 path={} error={}", target, exc)
+        raise AppError(500, "删除项目失败") from exc
+    run_scan(settings)
+
+
+def _safe_name(project_name: str) -> str:
+    """校验项目目录名，禁止路径分隔符。"""
+    name = project_name.strip()
+    if name in {"", ".", ".."} or "/" in name or "\\" in name or ".." in name:
+        raise AppError(400, "项目名称不合法")
+    return name
+
+
+def _extract_zip(package_path: Path, staging: Path, limit: int) -> None:
+    """解压 zip，并挡住目录穿越和超大包。"""
+    if not zipfile.is_zipfile(package_path):
+        raise AppError(400, "请上传 zip 压缩包")
+    with zipfile.ZipFile(package_path) as archive:
+        names = [info.filename.replace("\\", "/") for info in archive.infolist() if not info.is_dir()]
+        prefix = _single_top_dir(names)
+        written = 0
+        for info in archive.infolist():
+            relative = info.filename.replace("\\", "/")
+            if relative.startswith(prefix):
+                relative = relative[len(prefix):]
+            if relative == "" or relative.endswith("/"):
+                continue
+            destination = _safe_member(staging, relative)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as source, destination.open("wb") as handle:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > limit:
+                        raise AppError(400, "解压后超过大小限制")
+                    handle.write(chunk)
+
+
+def _single_top_dir(names: list[str]) -> str:
+    """压缩包只有一个顶层目录时，部署时去掉这一层。"""
+    tops = set()
+    for name in names:
+        parts = [part for part in name.split("/") if part]
+        if not parts:
+            continue
+        if len(parts) == 1:
+            return ""
+        tops.add(parts[0])
+    if len(tops) == 1:
+        return next(iter(tops)) + "/"
+    return ""
+
+
+def _safe_member(staging: Path, relative: str) -> Path:
+    """把压缩包内路径限制在临时目录内。"""
+    if relative.startswith("/") or ".." in Path(relative).parts:
+        raise AppError(400, "压缩包包含非法路径")
+    destination = (staging / relative).resolve()
+    if staging.resolve() not in destination.parents:
+        raise AppError(400, "压缩包包含非法路径")
+    return destination
