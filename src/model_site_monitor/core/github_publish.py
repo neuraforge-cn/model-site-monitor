@@ -4,10 +4,12 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,6 +62,115 @@ def publish_mcp_project(
     _commit_and_push(project_dir, project_name, settings, action, description, note)
     _keep_main_default(project_name, settings.github_org, settings.github_token)
     return github_url
+
+
+def list_github_commits(
+    project_name: str,
+    limit: int = 20,
+    local_commit: str = "",
+) -> dict[str, object]:
+    """读取仓库 main 的提交记录，供调用方和本地提交号比对。
+
+    输入：仓库名、返回条数、可选的本地提交号。
+    输出：当前 main 提交号、提交列表，以及是否与本地一致。
+    异常：名称不合法、仓库不存在或查询失败时抛出 AppError。
+    """
+    settings = get_settings()
+    if not settings.github_token:
+        raise AppError(500, "未配置 GitHub 令牌，无法查询提交记录")
+    if _REPO_NAME.fullmatch(project_name) is None:
+        raise AppError(400, "项目名称不能作为 GitHub 仓库名")
+    if limit < 1 or limit > 100:
+        raise AppError(400, "提交记录条数需要在 1 到 100 之间")
+    if not _repo_exists(project_name, settings.github_org, settings.github_token):
+        raise AppError(404, "GitHub 上没有这个仓库")
+    status, body = _api(
+        "GET",
+        f"/repos/{settings.github_org}/{project_name}/commits?sha=main&per_page={limit}",
+        settings.github_token,
+    )
+    if status == 404:
+        raise AppError(404, "仓库没有 main 分支")
+    if status != 200 or not isinstance(body, list):
+        raise AppError(500, "查询 GitHub 提交记录失败")
+    commits = [_commit_view(item) for item in body if isinstance(item, dict)]
+    head = commits[0]["sha"] if commits else ""
+    local = local_commit.strip()
+    matched = _commits_match(head, local)
+    return {
+        "project_name": project_name,
+        "github_url": f"https://github.com/{settings.github_org}/{project_name}",
+        "branch": "main",
+        "head": head,
+        "local_commit": local,
+        "matched": matched if local else False,
+        "commits": commits,
+    }
+
+
+def pull_github_project(project_name: str) -> dict[str, object]:
+    """从组织仓库的 main 拉取代码，并打包回传给调用端。
+
+    输入：仓库名，与项目目录名相同。
+    输出：仓库地址、分支、提交号和 zip 的 base64。
+    异常：名称不合法、仓库不存在、没有 main 或内容超限时抛出 AppError。
+    """
+    settings = get_settings()
+    if not settings.github_token:
+        raise AppError(500, "未配置 GitHub 令牌，无法拉取仓库")
+    if _REPO_NAME.fullmatch(project_name) is None:
+        raise AppError(400, "项目名称不能作为 GitHub 仓库名")
+    if not _repo_exists(project_name, settings.github_org, settings.github_token):
+        raise AppError(404, "GitHub 上没有这个仓库")
+    work_root = Path(settings.data_dir) / "github-pull"
+    checkout = work_root / project_name
+    package_path = work_root / f"{project_name}.zip"
+    if checkout.exists():
+        shutil.rmtree(checkout)
+    work_root.mkdir(parents=True, exist_ok=True)
+    try:
+        _clone_main(checkout, project_name, settings)
+        commit = _git(str(checkout.resolve()), ["rev-parse", "HEAD"])
+        archive_bytes = _zip_checkout(checkout, package_path, settings.upload_max_bytes)
+        payload = base64.b64encode(package_path.read_bytes()).decode("ascii")
+        return {
+            "project_name": project_name,
+            "github_url": f"https://github.com/{settings.github_org}/{project_name}",
+            "branch": "main",
+            "commit": (commit.stdout or "").strip() if commit is not None else "",
+            "archive_base64": payload,
+            "archive_bytes": archive_bytes,
+            "file_count": _file_count(checkout),
+        }
+    finally:
+        if checkout.exists():
+            shutil.rmtree(checkout, ignore_errors=True)
+        package_path.unlink(missing_ok=True)
+
+
+def _commits_match(head: str, local: str) -> bool:
+    """完整提交号或不少于 7 位的前缀相同，视为本地与 main 一致。"""
+    if not head or not local:
+        return False
+    if head == local:
+        return True
+    shorter, longer = (local, head) if len(local) <= len(head) else (head, local)
+    return len(shorter) >= 7 and longer.startswith(shorter)
+
+
+def _commit_view(item: dict[str, object]) -> dict[str, str]:
+    """把 GitHub 提交记录整理成回传字段。"""
+    detail = item.get("commit")
+    commit = detail if isinstance(detail, dict) else {}
+    author = commit.get("author")
+    author_info = author if isinstance(author, dict) else {}
+    message = str(commit.get("message") or "")
+    return {
+        "sha": str(item.get("sha") or ""),
+        "message": message.splitlines()[0] if message else "",
+        "author": str(author_info.get("name") or ""),
+        "committed_at": str(author_info.get("date") or ""),
+    }
 
 
 def _write_marker(project_dir: Path, project_name: str, org: str) -> None:
@@ -270,6 +381,50 @@ def _looks_like_fix(text: str) -> bool:
     """说明里明确是修复时，提交类型用 fix。"""
     lowered = (text or "").lower()
     return any(word in lowered for word in ("修复", "修正", "bug", "fix", "hotfix"))
+
+
+def _clone_main(checkout: Path, project_name: str, settings) -> None:
+    """把仓库 main 克隆到临时目录。"""
+    parent = str(checkout.parent.resolve())
+    url = f"https://github.com/{settings.github_org}/{project_name}.git"
+    _git(
+        parent,
+        ["clone", "--branch", "main", "--single-branch", "--depth", "1", url, checkout.name],
+        token=settings.github_token,
+    )
+
+
+def _zip_checkout(checkout: Path, package_path: Path, limit: int) -> int:
+    """把克隆结果打成 zip，不包含 .git。"""
+    raw_bytes = 0
+    with zipfile.ZipFile(package_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(checkout.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(checkout).as_posix()
+            if relative == ".git" or relative.startswith(".git/"):
+                continue
+            raw_bytes += path.stat().st_size
+            if raw_bytes > limit:
+                raise AppError(400, "仓库内容超过大小限制")
+            archive.write(path, relative)
+    packed = package_path.stat().st_size
+    if packed > limit:
+        raise AppError(400, "压缩包超过大小限制")
+    return packed
+
+
+def _file_count(checkout: Path) -> int:
+    """统计回传文件数，不含 .git。"""
+    count = 0
+    for path in checkout.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(checkout).as_posix()
+        if relative == ".git" or relative.startswith(".git/"):
+            continue
+        count += 1
+    return count
 
 
 def _ensure_origin(directory: str, url: str) -> None:
