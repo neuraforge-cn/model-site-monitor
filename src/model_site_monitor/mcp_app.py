@@ -13,6 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
+from model_site_monitor.core.github_publish import list_github_commits, pull_github_project
 from model_site_monitor.core.service import AppError
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
@@ -29,6 +30,8 @@ mcp_server = MCPServer(
         "已有仓库且 main 上有 MCP 标识文件时，再提交并推送到 main。"
         "已有仓库但没有标识文件时，不向 GitHub 提交，由用户自行提交。"
         "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
+        "拉取代码前，先查询 neuraforge-cn 仓库 main 的提交记录，和本地提交号比对。"
+        "确认需要更新后，再按项目名拉取 main，并以 zip 的 base64 回传。"
     ),
 )
 
@@ -116,6 +119,40 @@ def deploy_web_project(
         "status": "running",
         "github_url": result.github_url,
     }
+
+
+@mcp_server.tool(title="查询 GitHub 提交记录")
+def list_github_commit_log(
+    project_name: str,
+    limit: int = 20,
+    local_commit: str = "",
+) -> dict[str, object]:
+    """查询 neuraforge-cn 仓库 main 分支的提交记录。
+
+    输入：项目目录名、返回条数、可选的本地提交号。
+    输出：当前 main 提交号、提交列表。传入 local_commit 时同时返回是否一致。
+    异常：仓库不存在、没有 main 或条数不合法时抛出 ValueError。
+    调用方应先比对本接口，再决定是否拉取代码。只查询 main。
+    """
+    try:
+        return list_github_commits(project_name, limit, local_commit)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
+
+
+@mcp_server.tool(title="拉取 GitHub 项目")
+def pull_github_archive(project_name: str) -> dict[str, object]:
+    """从 neuraforge-cn 拉取项目 main 分支代码，并回传给调用端。
+
+    输入：项目目录名，也就是 GitHub 仓库名。
+    输出：仓库地址、分支、提交号、文件数，以及 zip 的 base64。
+    异常：仓库不存在、没有 main 或内容超限时抛出 ValueError。
+    只拉取 main，压缩包不含 .git。
+    """
+    try:
+        return pull_github_project(project_name)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
 
 
 def _runtime_of(name: str) -> str:
