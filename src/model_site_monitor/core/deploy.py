@@ -9,7 +9,12 @@ from pathlib import Path
 from loguru import logger
 
 from model_site_monitor.config.settings import get_settings
-from model_site_monitor.core.description import project_description, remember_description
+from model_site_monitor.core.description import (
+    project_description,
+    project_published_at,
+    remember_description,
+    remember_published_at,
+)
 from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.github_publish import publish_mcp_project
 from model_site_monitor.core.service import AppError, get_site, run_scan
@@ -52,6 +57,7 @@ def list_static_projects() -> list[dict[str, object]]:
                 "public_url": public_url,
                 "entries": project_entries(child, public_url),
                 "root_path": str(child.resolve()),
+                "published_at": project_published_at(child),
             }
         )
     return rows
@@ -82,6 +88,7 @@ def deploy_static_archive(
         action = "update" if target.is_dir() else "create"
         deploy_project(name, package_path, overwrite=True)
         summary = remember_description(target, description, note)
+        remember_published_at(name)
         github_url = publish_mcp_project(target, name, action, summary, note)
         public_base = settings.project_public_base.rstrip("/")
         public_url = f"{public_base}/{name}/"

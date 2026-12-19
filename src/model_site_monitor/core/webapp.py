@@ -122,6 +122,7 @@ def list_web_projects() -> list[dict[str, object]]:
                     "kind": "web",
                     "port": app.port,
                     "id": _WEB_ID_BASE + app.id,
+                    "updated_at": app.updated_at,
                 }
             )
         if not Path(settings.app_root).exists():
