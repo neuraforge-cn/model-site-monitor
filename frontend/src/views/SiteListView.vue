@@ -38,6 +38,7 @@
               <p class="count">{{ site.entries.length }} 个入口</p>
             </div>
             <p v-if="present(site).subtitle" class="subtitle">{{ present(site).subtitle }}</p>
+            <p v-if="publishedText(site)" class="published">{{ publishedText(site) }}</p>
           </div>
         </header>
 
@@ -84,6 +85,19 @@ function present(site) {
     return { title: description, subtitle: '', code }
   }
   return { title: code, subtitle: description, code: '' }
+}
+
+function publishedText(site) {
+  const raw = site.published_at
+  if (!raw) {
+    return ''
+  }
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  const pad = (value) => String(value).padStart(2, '0')
+  return `发布于 ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 function catalog(site) {
@@ -345,6 +359,13 @@ h1 {
   line-height: 1.6;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+}
+
+.published {
+  margin: 8px 0 0;
+  color: #8d867c;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .directory {

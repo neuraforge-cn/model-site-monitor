@@ -6,7 +6,7 @@ from fastapi import APIRouter
 
 from model_site_monitor.api.schemas import EntryView, JsonFileUpdate, Result, SiteView
 from model_site_monitor.config.settings import get_settings
-from model_site_monitor.core.description import project_description
+from model_site_monitor.core.description import project_description, project_published_at
 from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.json_file import update_project_json
 from model_site_monitor.core.service import list_sites
@@ -56,6 +56,7 @@ def _site_view(site: Site) -> SiteView:
         description=project_description(Path(site.root_path)),
         entries=[EntryView(name=item["name"], url=item["url"]) for item in project_entries(Path(site.root_path), _public_url(site.name))],
         scanned_at=site.scanned_at,
+        published_at=project_published_at(Path(site.root_path)),
     )
 
 
@@ -78,6 +79,7 @@ def _web_view(item: dict[str, object]) -> dict[str, object]:
         status=str(item["status"]),
         entries=[EntryView(name=entry["name"], url=entry["url"]) for entry in entries],
         scanned_at=None,
+        published_at=item.get("updated_at"),
     ).model_dump()
 
 

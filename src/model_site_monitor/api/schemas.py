@@ -51,6 +51,7 @@ class SiteView(BaseModel):
     model_count: int
     total_bytes: int
     scanned_at: datetime | None
+    published_at: datetime | None = None
 
 
 class AssetView(BaseModel):

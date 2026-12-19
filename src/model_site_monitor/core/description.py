@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from html import unescape
 from pathlib import Path
 
@@ -20,6 +21,43 @@ _META_DESCRIPTION = re.compile(
 )
 _TITLE_PATTERN = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _MAX_LENGTH = 200
+
+
+def remember_published_at(project_name: str) -> datetime:
+    """记下这次静态项目的发布时间。"""
+    published_at = datetime.now().replace(microsecond=0)
+    payload = _read_meta(project_name)
+    payload["published_at"] = published_at.isoformat(sep=" ")
+    _write_meta(project_name, payload)
+    return published_at
+
+
+def project_published_at(project_dir: Path) -> datetime | None:
+    """读取最近发布时间。没有记录时，用 MCP 标识或目录修改时间。"""
+    saved = _parse_time(_read_meta(project_dir.name).get("published_at"))
+    if saved is not None:
+        return saved
+    marker = project_dir / ".mcp-publish.json"
+    if marker.is_file():
+        try:
+            payload = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        marked = _parse_time(payload.get("deployed_at") if isinstance(payload, dict) else "")
+        if marked is not None:
+            meta = _read_meta(project_dir.name)
+            meta["published_at"] = marked.isoformat(sep=" ")
+            _write_meta(project_dir.name, meta)
+            return marked
+    fallback = None
+    if project_dir.is_dir():
+        fallback = datetime.fromtimestamp(project_dir.stat().st_mtime).replace(microsecond=0)
+    if fallback is None:
+        return None
+    payload = _read_meta(project_dir.name)
+    payload["published_at"] = fallback.isoformat(sep=" ")
+    _write_meta(project_dir.name, payload)
+    return fallback
 
 
 def remember_description(project_dir: Path, description: str = "", note: str = "") -> str:
@@ -154,9 +192,42 @@ def _one_line(text: str) -> str:
 
 def _write_saved(project_name: str, description: str) -> None:
     """把描述写到数据目录，避免被静态包覆盖。"""
+    payload = _read_meta(project_name)
+    payload["description"] = description
+    _write_meta(project_name, payload)
+
+
+def _read_meta(project_name: str) -> dict[str, object]:
+    """读取项目元数据。文件不存在或损坏时返回空对象。"""
+    path = _meta_path(project_name)
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _write_meta(project_name: str, payload: dict[str, object]) -> None:
+    """写入项目元数据。"""
     path = _meta_path(project_name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"description": description}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _parse_time(value: object) -> datetime | None:
+    """解析发布时间。无法识别时返回空。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed.replace(microsecond=0)
 
 
 def _meta_path(project_name: str) -> Path:
