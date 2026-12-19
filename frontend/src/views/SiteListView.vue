@@ -98,7 +98,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchMe, fetchSites, issueAccess, logout } from '../api'
-import { servicePath } from '../open'
+import { isMobileClient, servicePath } from '../open'
 
 const router = useRouter()
 const me = ref(null)
@@ -159,6 +159,7 @@ function catalog(site) {
   const parts = []
   if (site.runtime === 'node') parts.push('Node')
   if (site.runtime === 'go') parts.push('Go')
+  if (site.runtime === 'python') parts.push('Python')
   if (site.status && site.status !== 'running') parts.push('未就绪')
   if (present(site).code) parts.push(present(site).code)
   return parts.join(' · ')
@@ -196,6 +197,10 @@ async function openEntry(event, site, entry) {
     await issueAccess(path)
     if (event.metaKey || event.ctrlKey || event.shiftKey) {
       window.open(path, '_blank')
+      return
+    }
+    if (isMobileClient()) {
+      window.location.href = path
       return
     }
     viewerTitle.value = present(site).title
