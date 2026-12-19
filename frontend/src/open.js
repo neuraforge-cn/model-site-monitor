@@ -12,3 +12,11 @@ export function servicePath(url) {
     return ''
   }
 }
+
+export function isMobileClient() {
+  const ua = navigator.userAgent || ''
+  if (/Android|webOS|iPhone|iPod|iPad|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua)) {
+    return true
+  }
+  return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+}
