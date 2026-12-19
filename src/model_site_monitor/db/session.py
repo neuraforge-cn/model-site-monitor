@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from model_site_monitor.config.settings import get_settings
@@ -11,6 +11,27 @@ from model_site_monitor.db.models import Base
 
 _engine = None
 _session_factory = None
+
+
+def _ensure_user_role(engine) -> None:
+    """已有账号表补上角色字段。旧账号默认视为管理员。"""
+    with engine.begin() as connection:
+        columns = connection.execute(text("PRAGMA table_info(admin_user)")).fetchall()
+        names = {row[1] for row in columns}
+        if "role" not in names:
+            connection.execute(text("ALTER TABLE admin_user ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'admin'"))
+
+
+def _ensure_mcp_token_locked(engine) -> None:
+    """已有令牌表补上是否固定字段。"""
+    with engine.begin() as connection:
+        tables = {row[0] for row in connection.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
+        if "mcp_token" not in tables:
+            return
+        columns = connection.execute(text("PRAGMA table_info(mcp_token)")).fetchall()
+        names = {row[1] for row in columns}
+        if "locked" not in names:
+            connection.execute(text("ALTER TABLE mcp_token ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"))
 
 
 def init_db() -> None:
@@ -29,6 +50,8 @@ def init_db() -> None:
         connect_args={"check_same_thread": False},
     )
     Base.metadata.create_all(_engine)
+    _ensure_user_role(_engine)
+    _ensure_mcp_token_locked(_engine)
     _session_factory = sessionmaker(bind=_engine, expire_on_commit=False)
 
 

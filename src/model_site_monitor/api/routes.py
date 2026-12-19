@@ -2,10 +2,13 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 
-from model_site_monitor.api.schemas import EntryView, JsonFileUpdate, Result, SiteView
+from model_site_monitor.api.schemas import AccessIssue, EntryView, JsonFileUpdate, Result, SiteView
 from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.access import apply_access_cookie, apply_standalone_cookie, issue_access
+from model_site_monitor.core.auth import require_login
 from model_site_monitor.core.description import project_description, project_published_at
 from model_site_monitor.core.entries import project_entries
 from model_site_monitor.core.json_file import update_project_json
@@ -32,9 +35,22 @@ def update_json_file(payload: JsonFileUpdate) -> Result:
     return ok(update_project_json(payload.project_name, payload.path, payload.content))
 
 
+@api_router.post("/p-access", response_model=Result)
+def issue_project_access(payload: AccessIssue, request: Request) -> JSONResponse:
+    """签发访问令牌并写入 Cookie。分享链接使用返回地址，内部跳转只靠 Cookie。"""
+    require_login(request)
+    data = issue_access(payload.path, payload.ttl_seconds)
+    response = JSONResponse(ok(data).model_dump())
+    apply_access_cookie(response, str(data["project"]), str(data["token"]))
+    if payload.framed:
+        apply_standalone_cookie(response, str(data["project"]), str(data["token"]), enabled=False)
+    return response
+
+
 @api_router.get("/sites", response_model=Result)
-def sites() -> Result:
+def sites(request: Request) -> Result:
     """列出已扫描到的项目入口。"""
+    require_login(request)
     payload = [_site_view(item).model_dump() for item in list_sites()]
     payload.extend(_web_view(item) for item in list_web_projects())
     payload.sort(key=lambda item: str(item["name"]))

@@ -11,9 +11,12 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from starlette.middleware.sessions import SessionMiddleware
 
+from model_site_monitor.api.admin import admin_router, auth_router
+from model_site_monitor.api.proxy import router as proxy_router
 from model_site_monitor.api.routes import api_router, router
 from model_site_monitor.api.schemas import Result
 from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.mcp_token import bind_legacy_admin_token
 from model_site_monitor.core.service import AppError, ensure_admin, run_scan
 from model_site_monitor.db.session import init_db
 from model_site_monitor.mcp_app import mcp_http_app, mcp_server
@@ -30,6 +33,7 @@ async def lifespan(app: FastAPI):
     logger.add(Path(settings.data_dir) / "app.log", rotation="10 MB", retention=5, encoding="utf-8")
     init_db()
     ensure_admin(settings)
+    bind_legacy_admin_token(settings)
     try:
         await asyncio.to_thread(run_scan, settings)
     except Exception as exc:
@@ -74,6 +78,9 @@ app.add_middleware(
 app.add_middleware(_McpPathAlias)
 app.include_router(router)
 app.include_router(api_router)
+app.include_router(auth_router)
+app.include_router(admin_router)
+app.include_router(proxy_router)
 app.mount("/mcp", mcp_http_app)
 
 
@@ -123,6 +130,8 @@ def _mount_frontend() -> None:
     @app.get("/{full_path:path}")
     def frontend(full_path: str) -> FileResponse:
         """返回前端页面。接口和健康检查以外的路径回到首页。"""
+        if full_path == "p" or full_path.startswith("p/"):
+            raise HTTPException(status_code=404, detail="文件不存在")
         candidate = (STATIC_DIR / full_path).resolve()
         if candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:
             return FileResponse(candidate)

@@ -38,6 +38,7 @@ def ensure_admin(settings: Settings) -> None:
             username=settings.admin_username,
             password_salt=salt.hex(),
             password_hash=_hash_password(settings.admin_password, salt),
+            role="admin",
             created_at=datetime.now(),
         )
         session.add(user)
@@ -45,7 +46,7 @@ def ensure_admin(settings: Settings) -> None:
 
 
 def authenticate(username: str, password: str) -> bool:
-    """校验管理员口令。
+    """校验登录口令。
 
     输入：账号和明文口令。
     输出：匹配返回 True。

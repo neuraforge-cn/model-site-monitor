@@ -20,6 +20,7 @@ class AdminUser(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="登录账号")
     password_hash: Mapped[str] = mapped_column(String(128), nullable=False, comment="口令 PBKDF2 摘要，十六进制")
     password_salt: Mapped[str] = mapped_column(String(64), nullable=False, comment="口令盐，十六进制")
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin", comment="角色：admin=管理员 user=普通用户")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="创建时间")
 
 
@@ -82,3 +83,38 @@ class ModelAsset(Base):
     modified_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="文件修改时间")
 
     site: Mapped[Site] = relationship(back_populates="assets")
+
+
+class McpToken(Base):
+    """按用户签发的 MCP 接入令牌。只保存摘要。"""
+
+    __tablename__ = "mcp_token"
+    __table_args__ = {"comment": "用户 MCP 接入令牌"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, comment="主键")
+    user_id: Mapped[int] = mapped_column(ForeignKey("admin_user.id", ondelete="CASCADE"), unique=True, nullable=False, comment="所属用户")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="令牌 SHA-256 摘要，十六进制")
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False, comment="令牌前缀，用于展示，不含完整令牌")
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1, comment="状态：0=已吊销 1=有效")
+    locked: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="是否固定：0=可轮换或吊销 1=不可变更")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="签发时间")
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="最近一次调用时间")
+
+
+class McpCallLog(Base):
+    """用户调用 MCP 的监测记录。"""
+
+    __tablename__ = "mcp_call_log"
+    __table_args__ = {"comment": "MCP 调用监测记录"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, comment="主键")
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True, comment="调用用户，鉴权失败时为空")
+    username: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True, comment="调用账号，鉴权失败时为空")
+    rpc_method: Mapped[str] = mapped_column(String(64), nullable=False, default="", comment="JSON-RPC 方法，例如 tools/call")
+    tool_name: Mapped[str] = mapped_column(String(64), nullable=False, default="", comment="MCP 工具名，非工具调用时为空")
+    project_name: Mapped[str] = mapped_column(String(100), nullable=False, default="", comment="请求中的项目名，没有则为空")
+    http_status: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="HTTP 状态码")
+    result: Mapped[str] = mapped_column(String(16), nullable=False, default="", comment="结果：ok=成功 error=失败 unauthorized=未授权")
+    message: Mapped[str] = mapped_column(String(255), nullable=False, default="", comment="结果说明，不含令牌和压缩包内容")
+    client_ip: Mapped[str] = mapped_column(String(64), nullable=False, default="", comment="调用方 IP")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True, comment="调用时间")

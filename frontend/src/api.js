@@ -15,6 +15,12 @@ http.interceptors.response.use(
     return body.data
   },
   (error) => {
+    const status = error.response?.status
+    const url = error.config?.url || ''
+    if (status === 401 && !url.includes('/login') && !url.includes('/me') && window.location.pathname !== '/login') {
+      const redirect = encodeURIComponent(window.location.pathname + window.location.search)
+      window.location.href = '/login?redirect=' + redirect
+    }
     const message = error.response?.data?.message || error.message || '请求失败'
     return Promise.reject(new Error(message))
   },
@@ -22,4 +28,84 @@ http.interceptors.response.use(
 
 export function fetchSites() {
   return http.get('/sites')
+}
+
+export function issueAccess(path, ttlSeconds, framed = true) {
+  const payload = { path, framed }
+  if (ttlSeconds) {
+    payload.ttl_seconds = ttlSeconds
+  }
+  return http.post('/p-access', payload)
+}
+
+export function login(username, password) {
+  return http.post('/login', { username, password })
+}
+
+export function logout() {
+  return http.post('/logout')
+}
+
+export function fetchMe() {
+  return http.get('/me')
+}
+
+export function fetchOverview() {
+  return http.get('/admin/overview')
+}
+
+export function scanNow() {
+  return http.post('/admin/scan')
+}
+
+export function fetchAdminSites() {
+  return http.get('/admin/sites')
+}
+
+export function fetchAdminAssets(siteId, params) {
+  return http.get(`/admin/sites/${siteId}/assets`, { params })
+}
+
+export function fetchWebapps() {
+  return http.get('/admin/webapps')
+}
+
+export function restartWebapp(name) {
+  return http.post(`/admin/webapps/${name}/restart`)
+}
+
+export function fetchUsers() {
+  return http.get('/admin/users')
+}
+
+export function createUser(username, password, role) {
+  return http.post('/admin/users', { username, password, role })
+}
+
+export function resetUserPassword(userId, password) {
+  return http.post(`/admin/users/${userId}/password`, { password })
+}
+
+export function deleteUser(userId) {
+  return http.delete(`/admin/users/${userId}`)
+}
+
+export function fetchMcpInfo() {
+  return http.get('/admin/mcp')
+}
+
+export function fetchMcpConfig() {
+  return http.get('/admin/mcp/config')
+}
+
+export function issueMcpToken(userId) {
+  return http.post(`/admin/mcp/users/${userId}/token`)
+}
+
+export function revokeMcpToken(userId) {
+  return http.delete(`/admin/mcp/users/${userId}/token`)
+}
+
+export function fetchMcpLogs(params) {
+  return http.get('/admin/mcp/logs', { params })
 }
