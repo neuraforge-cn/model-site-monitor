@@ -2,7 +2,6 @@
 
 import base64
 import binascii
-import hmac
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -15,6 +14,9 @@ from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
 from model_site_monitor.core.github_publish import list_github_commits, pull_github_project
 from model_site_monitor.core.json_file import read_project_json, update_project_json
+from model_site_monitor.core.mcp_context import current_mcp_user
+from model_site_monitor.core.mcp_token import authenticate_mcp_token, parse_mcp_body, record_mcp_call
+from model_site_monitor.core.monitor_publish import publish_monitor_archive
 from model_site_monitor.core.service import AppError
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
@@ -35,6 +37,7 @@ mcp_server = MCPServer(
         "确认需要更新后，再按项目名拉取 main，并以 zip 的 base64 回传。"
         "覆盖写入项目 JSON 时，可向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
         "读取已发布项目的 JSON 时，使用读取项目 JSON 工具，只支持 JSON 文件。"
+        "监测服务自身的改动用发布监测服务工具上传源码压缩包，只有管理员令牌可以调用。"
     ),
 )
 
@@ -196,6 +199,32 @@ def read_published_json(project_name: str, path: str) -> dict[str, object]:
         raise ValueError(exc.message) from exc
 
 
+@mcp_server.tool(title="发布监测服务")
+def publish_monitor(archive_base64: str, note: str = "") -> dict[str, object]:
+    """上传监测服务源码压缩包并发布。只有管理员令牌可以调用。
+
+    输入：zip 的 base64、本次功能变更说明。
+    输出：安装目录、依赖是否变化、重启状态。
+    异常：非管理员、压缩包不合法或替换失败时抛出 ValueError。
+    压缩包只需包含 src、requirements.txt 和 deploy，不要带口令、数据库或虚拟环境。
+    写入成功后服务会自动重启。
+    """
+    payload = _decode_archive(archive_base64)
+    settings = get_settings()
+    if len(payload) > settings.upload_max_bytes:
+        raise ValueError("压缩包超过大小限制")
+    temp_dir = Path(settings.data_dir) / "upload"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    package_path = temp_dir / "mcp-monitor.zip"
+    try:
+        package_path.write_bytes(payload)
+        return publish_monitor_archive(package_path, note)
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
+    finally:
+        package_path.unlink(missing_ok=True)
+
+
 @mcp_server.tool(title="列出静态项目")
 def list_static_services() -> list[dict[str, object]]:
     """列出已经部署的静态站点和 Web 工程。"""
@@ -209,24 +238,82 @@ def list_static_services() -> list[dict[str, object]]:
 
 
 class _BearerGate:
-    """只放行带正确 Bearer 令牌的 MCP 请求。"""
+    """只放行带有效用户 MCP 令牌的请求，并记录调用。"""
 
     def __init__(self, app: ASGIApp) -> None:
         """保存下游 ASGI 应用。"""
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """校验 Authorization，通过后交给 MCP 服务。"""
+        """校验用户令牌，记录调用结果，再交给 MCP 服务。"""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        token = get_settings().mcp_token
-        authorization = _header(scope, b"authorization")
-        if not _token_ok(authorization, token):
-            response = JSONResponse({"message": "MCP 令牌不正确"}, status_code=401)
-            await response(scope, receive, send)
+        body, disconnected = await _read_body(receive)
+        if disconnected:
             return
-        await self.app(scope, receive, send)
+        rpc_method, tool_name, project_name = parse_mcp_body(body)
+        client_ip = _client_ip(scope)
+        user = authenticate_mcp_token(_header(scope, b"authorization"))
+        status_code = 401
+        token = current_mcp_user.set(user)
+        if user is None:
+            response = JSONResponse({"message": "MCP 令牌不正确"}, status_code=401)
+            await response(scope, _replay_body(body, receive), send)
+            record_mcp_call(
+                user_id=None,
+                username="",
+                rpc_method=rpc_method,
+                tool_name=tool_name,
+                project_name=project_name,
+                http_status=401,
+                result="unauthorized",
+                message="MCP 令牌不正确",
+                client_ip=client_ip,
+            )
+            current_mcp_user.reset(token)
+            return
+
+        async def send_wrapper(message: dict) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = int(message.get("status") or 0)
+            await send(message)
+
+        try:
+            try:
+                await self.app(scope, _replay_body(body, receive), send_wrapper)
+                result = "ok" if status_code < 400 else "error"
+                message = "ok" if result == "ok" else f"HTTP {status_code}"
+            except Exception as exc:
+                status_code = 500
+                result = "error"
+                message = str(exc)[:255]
+                record_mcp_call(
+                    user_id=int(user["user_id"]),
+                    username=str(user["username"]),
+                    rpc_method=rpc_method,
+                    tool_name=tool_name,
+                    project_name=project_name,
+                    http_status=status_code,
+                    result=result,
+                    message=message,
+                    client_ip=client_ip,
+                )
+                raise
+            record_mcp_call(
+                user_id=int(user["user_id"]),
+                username=str(user["username"]),
+                rpc_method=rpc_method,
+                tool_name=tool_name,
+                project_name=project_name,
+                http_status=status_code,
+                result=result,
+                message=message,
+                client_ip=client_ip,
+            )
+        finally:
+            current_mcp_user.reset(token)
 
 
 def build_mcp_app() -> ASGIApp:
@@ -255,21 +342,48 @@ def _decode_archive(archive_base64: str) -> bytes:
         raise ValueError("压缩包不是合法的 base64") from exc
 
 
-def _token_ok(authorization: str, token: str) -> bool:
-    """比较 Bearer 令牌。空令牌一律拒绝。"""
-    if not token:
-        return False
-    expected = f"Bearer {token}"
-    if len(authorization) != len(expected):
-        return False
-    return hmac.compare_digest(authorization, expected)
-
-
 def _header(scope: Scope, name: bytes) -> str:
     """读取一个请求头，没有时返回空字符串。"""
     for key, value in scope.get("headers", []):
         if key.lower() == name:
             return value.decode("latin1")
+    return ""
+
+
+async def _read_body(receive: Receive) -> tuple[bytes, bool]:
+    """读完本次请求体，便于鉴权后回放，并解析调用内容。"""
+    chunks: list[bytes] = []
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return b"", True
+        chunks.append(message.get("body", b""))
+        if not message.get("more_body"):
+            return b"".join(chunks), False
+
+
+def _replay_body(body: bytes, receive: Receive) -> Receive:
+    """把已读取的请求体重新交给下游。"""
+    sent = False
+
+    async def replay() -> dict:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return replay
+
+
+def _client_ip(scope: Scope) -> str:
+    """优先取反向代理传来的客户端地址。"""
+    forwarded = _header(scope, b"x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()
+    client = scope.get("client")
+    if isinstance(client, (list, tuple)) and client:
+        return str(client[0])
     return ""
 
 

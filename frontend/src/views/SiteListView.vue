@@ -1,5 +1,16 @@
 <template>
-  <div class="shell">
+  <div v-if="viewerSrc" class="viewer">
+    <aside class="viewer-rail">
+      <button class="home" type="button" aria-label="返回首页" @click="closeViewer">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 11.5 12 4l8 7.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+          <path d="M7 10.5V20h10v-9.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        </svg>
+      </button>
+    </aside>
+    <iframe class="frame" :src="viewerSrc" :title="viewerTitle || '服务页面'"></iframe>
+  </div>
+  <div v-else class="shell">
     <aside class="rail">
       <div class="brand">
         <svg class="mark" viewBox="0 0 36 36" aria-hidden="true">
@@ -17,6 +28,11 @@
           <em>{{ site.entries.length }}</em>
         </a>
       </nav>
+      <div class="rail-foot">
+        <a v-if="me && me.role !== 'admin'" class="admin-link" href="/admin/mcp">MCP 管理</a>
+        <a v-if="me && me.role === 'admin'" class="admin-link" href="/admin">管理后台</a>
+        <button v-if="me" type="button" class="logout" @click="onLogout">退出登录</button>
+      </div>
     </aside>
 
     <main class="canvas">
@@ -45,29 +61,68 @@
         <ol class="directory">
           <li v-for="(entry, index) in site.entries" :key="entry.url">
             <span class="index">{{ pad(index) }}</span>
-            <a class="meta" :href="entry.url">
+            <a class="meta" :href="entry.url" @click="openEntry($event, site, entry)">
               <span class="entry-name">{{ entryLabel(entry, site.entries) }}</span>
               <span class="path" :title="entry.url">{{ entryPath(entry.url) }}</span>
             </a>
-            <button type="button" class="copy" @click="copyLink(entry.url)">
-              {{ copiedKey === entry.url ? '已复制' : '复制链接' }}
+            <button type="button" class="copy" @click="openShare(entry.url)">
+              {{ copiedKey === entry.url ? '已分享' : '分享' }}
             </button>
           </li>
         </ol>
       </section>
     </main>
+
+    <a-modal v-model:open="shareOpen" title="分享链接" :footer="null" :width="560">
+      <p class="share-lead">选择分享有效期后生成链接并复制。</p>
+      <a-radio-group v-model:value="shareTtl" class="share-ttl">
+        <a-radio v-for="item in shareOptions" :key="item.value" :value="item.value">{{ item.label }}</a-radio>
+      </a-radio-group>
+      <a-alert
+        v-if="shareMessage"
+        class="share-alert"
+        :type="shareCopied ? 'success' : shareUrl ? 'info' : 'error'"
+        :message="shareMessage"
+        show-icon
+      />
+      <a-input v-if="shareUrl" class="share-url" :value="shareUrl" readonly />
+      <div class="share-actions">
+        <a-button @click="shareOpen = false">取消</a-button>
+        <a-button type="primary" :loading="shareSubmitting" @click="confirmShare">生成并复制</a-button>
+      </div>
+    </a-modal>
   </div>
 </template>
 
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue'
-import { fetchSites } from '../api'
+import { useRouter } from 'vue-router'
+import { fetchMe, fetchSites, issueAccess, logout } from '../api'
+import { servicePath } from '../open'
 
+const router = useRouter()
+const me = ref(null)
 const sites = ref([])
 const loaded = ref(false)
 const errorText = ref('')
 const copyError = ref('')
 const copiedKey = ref('')
+const shareOpen = ref(false)
+const shareSubmitting = ref(false)
+const shareTarget = ref('')
+const shareTtl = ref(7200)
+const shareUrl = ref('')
+const shareMessage = ref('')
+const shareCopied = ref(false)
+const viewerSrc = ref('')
+const viewerTitle = ref('')
+const shareOptions = [
+  { value: 3600, label: '1 小时' },
+  { value: 7200, label: '2 小时' },
+  { value: 28800, label: '8 小时' },
+  { value: 86400, label: '24 小时' },
+  { value: 604800, label: '7 天' },
+]
 let timer = 0
 let copiedTimer = 0
 
@@ -128,6 +183,33 @@ function entryPath(url) {
   }
 }
 
+async function openEntry(event, site, entry) {
+  if (event.button !== 0 && event.button !== 1) {
+    return
+  }
+  const path = servicePath(entry.url)
+  if (!path.startsWith('/p/')) {
+    return
+  }
+  event.preventDefault()
+  try {
+    await issueAccess(path)
+    if (event.metaKey || event.ctrlKey || event.shiftKey) {
+      window.open(path, '_blank')
+      return
+    }
+    viewerTitle.value = present(site).title
+    viewerSrc.value = path
+  } catch (error) {
+    errorText.value = error.message
+  }
+}
+
+function closeViewer() {
+  viewerSrc.value = ''
+  viewerTitle.value = ''
+}
+
 async function load() {
   try {
     sites.value = await fetchSites()
@@ -139,21 +221,44 @@ async function load() {
   }
 }
 
-async function copyLink(url) {
+function openShare(url) {
+  shareTarget.value = url
+  shareTtl.value = 7200
+  shareUrl.value = ''
+  shareMessage.value = ''
+  shareCopied.value = false
   copyError.value = ''
+  shareOpen.value = true
+}
+
+async function confirmShare() {
+  shareSubmitting.value = true
+  shareMessage.value = ''
+  shareCopied.value = false
   try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(url)
-    } else {
-      copyWithInput(url)
+    const path = servicePath(shareTarget.value)
+    const access = path.startsWith('/p/') ? await issueAccess(path, shareTtl.value, false) : { url: shareTarget.value, expires_in: shareTtl.value }
+    shareUrl.value = access.url
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(access.url)
+      } else {
+        copyWithInput(access.url)
+      }
+      shareCopied.value = true
+      shareMessage.value = '链接已复制'
+      copiedKey.value = shareTarget.value
+      window.clearTimeout(copiedTimer)
+      copiedTimer = window.setTimeout(() => {
+        copiedKey.value = ''
+      }, 2000)
+    } catch (error) {
+      shareMessage.value = '链接已生成，请手动复制'
     }
-    copiedKey.value = url
-    window.clearTimeout(copiedTimer)
-    copiedTimer = window.setTimeout(() => {
-      copiedKey.value = ''
-    }, 2000)
   } catch (error) {
-    copyError.value = '复制失败，请长按链接手动复制'
+    shareMessage.value = error.message || '分享失败，请稍后重试'
+  } finally {
+    shareSubmitting.value = false
   }
 }
 
@@ -172,7 +277,18 @@ function copyWithInput(url) {
   }
 }
 
-onMounted(() => {
+async function onLogout() {
+  await logout()
+  await router.replace('/login')
+}
+
+onMounted(async () => {
+  try {
+    me.value = await fetchMe()
+  } catch (error) {
+    await router.replace('/login')
+    return
+  }
   load()
   timer = window.setInterval(load, 5000)
 })
@@ -184,6 +300,46 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.viewer {
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  background: #12181f;
+}
+
+.viewer-rail {
+  display: flex;
+  justify-content: center;
+  padding-top: 12px;
+}
+
+.home {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #f3eee6;
+  cursor: pointer;
+}
+
+.home:hover {
+  background: rgba(243, 238, 230, 0.12);
+}
+
+.home svg {
+  width: 22px;
+  height: 22px;
+}
+
+.frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
 .shell {
   min-height: 100vh;
   min-height: 100dvh;
@@ -275,6 +431,26 @@ onUnmounted(() => {
   font-style: normal;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.rail-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-link,
+.logout {
+  padding: 11px 8px;
+  border: 0;
+  background: transparent;
+  color: #c6a36a;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
 }
 
 .canvas {
@@ -432,6 +608,59 @@ h1 {
   cursor: pointer;
 }
 
+.share-lead {
+  margin: 0 0 12px;
+  color: #595959;
+}
+
+.share-ttl {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.share-ttl :deep(.ant-radio-wrapper) {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 6px;
+  border: 1px solid #d9d9d9;
+  border-radius: 8px;
+  background: #fafafa;
+  color: #262626;
+  white-space: nowrap;
+}
+
+.share-ttl :deep(.ant-radio-wrapper:hover) {
+  border-color: #91caff;
+  background: #f0f7ff;
+}
+
+.share-ttl :deep(.ant-radio-wrapper-checked) {
+  border-color: #1677ff;
+  background: #e6f4ff;
+  color: #1677ff;
+}
+
+.share-ttl :deep(.ant-radio) {
+  display: none;
+}
+
+.share-alert,
+.share-url {
+  margin-top: 16px;
+}
+
+.share-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
 .directory li:hover .entry-name,
 .copy:hover {
   color: #8a6232;
@@ -502,6 +731,10 @@ button:focus-visible {
     min-height: 32px;
     padding: 0;
     line-height: 32px;
+  }
+
+  .share-ttl {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

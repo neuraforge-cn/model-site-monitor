@@ -130,6 +130,19 @@ def list_web_projects() -> list[dict[str, object]]:
     return rows
 
 
+def restart_web_app(name: str) -> dict[str, object]:
+    """重启一个已部署的 Web 工程，并返回最新状态。"""
+    project = _web_name(name)
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == project))
+        if app is None:
+            raise AppError(404, "Web 工程不存在")
+    _control(project, "restart", required=True)
+    status = _live_status(project, "stopped")
+    _set_status(project, status)
+    return {"project_name": project, "status": status}
+
+
 def web_public_url(name: str) -> str:
     """拼出 Web 工程的对外地址。"""
     base = get_settings().project_public_base.rstrip("/")
@@ -443,6 +456,8 @@ def _nginx_text(apps: list[tuple[str, int]]) -> str:
                     f"    return 301 /s/{name}/;",
                     "}",
                     f"location /s/{name}/ {{",
+                    "    auth_request /internal/session;",
+                    "    error_page 401 = @login_redirect;",
                     f"    proxy_pass http://127.0.0.1:{port}/;",
                     "    proxy_http_version 1.1;",
                     "    proxy_set_header Host $host;",

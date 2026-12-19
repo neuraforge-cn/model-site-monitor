@@ -24,6 +24,21 @@ class UserView(BaseModel):
     """当前登录用户。"""
 
     username: str
+    role: str = "user"
+
+
+class UserCreate(BaseModel):
+    """新增登录账号。"""
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    role: str = Field(default="user", min_length=1, max_length=16)
+
+
+class PasswordUpdate(BaseModel):
+    """重置管理员口令。"""
+
+    password: str = Field(min_length=8, max_length=128)
 
 
 class EntryView(BaseModel):
@@ -85,6 +100,14 @@ class UploadResult(BaseModel):
     """上传后的相对路径。"""
 
     rel_path: str
+
+
+class AccessIssue(BaseModel):
+    """签发静态项目访问令牌。"""
+
+    path: str = Field(min_length=1, max_length=1024)
+    ttl_seconds: int | None = Field(default=None, ge=60, le=604800, description="分享有效期秒数，空则用默认两小时")
+    framed: bool = Field(default=True, description="门户内部打开为真，分享签发为假")
 
 
 class JsonFileUpdate(BaseModel):
