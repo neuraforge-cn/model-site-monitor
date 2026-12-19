@@ -1,4 +1,4 @@
-"""部署 Node 和 Go 的 Web 工程，并用 Nginx 反代到本机进程。"""
+"""部署 Node、Go 和 Python 的 Web 工程，由监测服务登录后转发到本机进程。"""
 
 import json
 import os
@@ -28,7 +28,10 @@ _HEALTH_PATTERN = re.compile(r"/[A-Za-z0-9._/-]{0,200}")
 _FORBIDDEN_DIRS = {"node_modules", ".venv", "venv", "vendor"}
 _UNSAFE_CHARS = set(" \t\n\r\"'\\$`;&|<>")
 _NODE_EVAL = {"-e", "--eval", "-p", "--print"}
+_PYTHON_EVAL = {"-c", "-"}
+_PYTHON_MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _WEB_ID_BASE = 1_000_000
+_PYTHON_MIN = (3, 9)
 
 
 def deploy_web_archive(
@@ -37,7 +40,7 @@ def deploy_web_archive(
     description: str = "",
     note: str = "",
 ) -> DeployResult:
-    """按目录名部署 Node 或 Go 工程。目录不存在为新增，已存在为更新。
+    """按目录名部署 Node、Go 或 Python 工程。目录不存在为新增，已存在为更新。
 
     输入：项目目录名、zip 路径、显式描述、自然语言说明。
     输出：新增或更新、对外入口和描述。
@@ -100,7 +103,7 @@ def deploy_web_archive(
 
 
 def list_web_projects() -> list[dict[str, object]]:
-    """列出已经部署的 Node 和 Go 工程。"""
+    """列出已经部署的 Node、Go 和 Python 工程。"""
     settings = get_settings()
     rows: list[dict[str, object]] = []
     with session_scope() as session:
@@ -166,8 +169,8 @@ def load_manifest(staging: Path) -> tuple[str, list[str], str]:
     if not isinstance(data, dict):
         raise AppError(400, "app.json 格式不正确")
     runtime = data.get("runtime")
-    if runtime not in {"node", "go"}:
-        raise AppError(400, "runtime 只能是 node 或 go")
+    if runtime not in {"node", "go", "python"}:
+        raise AppError(400, "runtime 只能是 node、go 或 python")
     command = data.get("command")
     if not isinstance(command, list) or not 1 <= len(command) <= 16:
         raise AppError(400, "command 必须是启动参数数组")
@@ -214,6 +217,24 @@ def _check_command(runtime: str, command: list[str], staging: Path) -> None:
             if not path.is_file():
                 raise AppError(400, "找不到 Node 启动文件")
         return
+    if runtime == "python":
+        if command[0] not in {"python", "python3"}:
+            raise AppError(400, "Python 启动命令必须以 python 或 python3 开头")
+        if any(item in _PYTHON_EVAL for item in command):
+            raise AppError(400, "不允许用 python 直接执行代码")
+        if "-m" in command:
+            index = command.index("-m")
+            if index + 1 >= len(command) or _PYTHON_MODULE.fullmatch(command[index + 1]) is None:
+                raise AppError(400, "Python 模块名不合法")
+            return
+        starters = [item for item in command[1:] if not item.startswith("-")]
+        if not starters:
+            raise AppError(400, "Python 启动命令必须包含启动文件")
+        for item in starters:
+            path = _inside(staging, item)
+            if not path.is_file() or path.suffix != ".py":
+                raise AppError(400, "找不到 Python 启动文件")
+        return
     relative = command[0][2:] if command[0].startswith("./") else command[0]
     path = _inside(staging, relative)
     if not path.is_file():
@@ -227,13 +248,43 @@ def _check_command(runtime: str, command: list[str], staging: Path) -> None:
 
 
 def _prepare_files(runtime: str, command: list[str], staging: Path, settings) -> None:
-    """给 Go 二进制加执行权限，并确认 Node 已安装。"""
+    """准备运行环境：确认解释器、安装 Python 依赖，或给 Go 二进制加执行权限。"""
     if runtime == "node":
         _node_binary(settings)
+        return
+    if runtime == "python":
+        _prepare_python(staging, settings)
         return
     relative = command[0][2:] if command[0].startswith("./") else command[0]
     path = _inside(staging, relative)
     path.chmod(path.stat().st_mode | 0o755)
+
+
+def _prepare_python(staging: Path, settings) -> None:
+    """用服务器上的 Python 创建虚拟环境，并按 requirements.txt 安装依赖。"""
+    python_bin = _python_binary(settings)
+    venv_dir = staging / ".venv"
+    _run([python_bin, "-m", "venv", str(venv_dir)], timeout=60)
+    requirements = staging / "requirements.txt"
+    if requirements.is_file():
+        pip_bin = venv_dir / "bin" / "pip"
+        _run([str(pip_bin), "install", "-r", str(requirements)], timeout=180)
+    _ensure_python_gitignore(staging)
+
+
+def _ensure_python_gitignore(staging: Path) -> None:
+    """避免把虚拟环境和缓存提交到 GitHub。"""
+    path = staging / ".gitignore"
+    needed = [".venv/", "__pycache__/", "*.pyc"]
+    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+    lines = {line.strip() for line in existing.splitlines()}
+    missing = [item for item in needed if item not in lines and item.rstrip("/") not in lines]
+    if not missing:
+        return
+    text = existing
+    if text and not text.endswith("\n"):
+        text += "\n"
+    path.write_text(text + "\n".join(missing) + "\n", encoding="utf-8")
 
 
 def _inside(staging: Path, relative: str) -> Path:
@@ -384,6 +435,9 @@ def _write_unit(name: str, directory: Path, port: int, runtime: str, command: li
     if runtime == "node":
         executable = _node_binary(settings)
         exec_start = " ".join([executable, *command[1:]])
+    elif runtime == "python":
+        executable = str(directory / ".venv" / "bin" / "python")
+        exec_start = " ".join([executable, *command[1:]])
     else:
         relative = command[0][2:] if command[0].startswith("./") else command[0]
         exec_start = " ".join([str(directory / relative), *command[1:]])
@@ -404,7 +458,7 @@ def _write_unit(name: str, directory: Path, port: int, runtime: str, command: li
             f"ExecStart={exec_start}",
             "Restart=on-failure",
             "RestartSec=2",
-            "MemoryMax=256M",
+            f"MemoryMax={'512M' if runtime == 'python' else '256M'}",
             "NoNewPrivileges=true",
             "",
             "[Install]",
@@ -428,7 +482,7 @@ def _remove_unit(name: str) -> None:
 
 
 def _publish_nginx() -> None:
-    """按数据库里的工程重写反代，并让 Nginx 重新加载。"""
+    """写入空的 Nginx 片段。/s/ 已改由监测服务转发，这里只清掉旧 location。"""
     settings = get_settings()
     with session_scope() as session:
         apps = session.scalars(select(WebApp).order_by(WebApp.name)).all()
@@ -437,43 +491,11 @@ def _publish_nginx() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
     _run([settings.nginx_bin, "-t"])
-    # 这台机器上 nginx -s reload 经常不换上新的 location，重启才能让反代生效
-    init_script = Path("/etc/init.d/nginx")
-    if init_script.is_file():
-        _run([str(init_script), "restart"])
-    else:
-        _run([settings.nginx_bin, "-s", "reload"])
 
 
 def _nginx_text(apps: list[tuple[str, int]]) -> str:
-    """生成全部 Web 工程的 location。"""
-    lines = ["# 由服务站点生成，勿手改\n"]
-    for name, port in apps:
-        lines.append(
-            "\n".join(
-                [
-                    f"location = /s/{name} {{",
-                    f"    return 301 /s/{name}/;",
-                    "}",
-                    f"location /s/{name}/ {{",
-                    "    auth_request /internal/session;",
-                    "    error_page 401 = @login_redirect;",
-                    f"    proxy_pass http://127.0.0.1:{port}/;",
-                    "    proxy_http_version 1.1;",
-                    "    proxy_set_header Host $host;",
-                    "    proxy_set_header X-Real-IP $remote_addr;",
-                    "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
-                    "    proxy_set_header X-Forwarded-Proto $scheme;",
-                    f"    proxy_set_header X-Forwarded-Prefix /s/{name};",
-                    "    proxy_set_header Upgrade $http_upgrade;",
-                    '    proxy_set_header Connection "upgrade";',
-                    "    proxy_read_timeout 300s;",
-                    "}",
-                    "",
-                ]
-            )
-        )
-    return "".join(lines)
+    """Web 工程改由监测服务反代，这里不再生成 Nginx location。"""
+    return "# 由服务站点生成，勿手改\n# /s/ 由监测服务登录校验后转发到本机进程\n"
 
 
 def _wait_health(port: int, health: str) -> None:
@@ -551,10 +573,44 @@ def _node_binary(settings) -> str:
     return found
 
 
-def _run(args: list[str], required: bool = True) -> subprocess.CompletedProcess[str] | None:
+def _python_binary(settings) -> str:
+    """找到可用于创建虚拟环境的 Python 3.9 及以上解释器。"""
+    candidates = [
+        settings.python_bin,
+        "/www/server/python_manager/versions/3.12.0/bin/python3.12",
+        "python3.12",
+        "python3",
+    ]
+    seen: set[str] = set()
+    for item in candidates:
+        configured = (item or "").strip()
+        if not configured or configured in seen:
+            continue
+        seen.add(configured)
+        path = configured if Path(configured).is_file() else shutil.which(configured)
+        if path and _python_supported(path):
+            return path
+    raise AppError(500, "服务器未安装 Python 3.9 及以上版本")
+
+
+def _python_supported(executable: str) -> bool:
+    """确认解释器版本满足 Python 服务要求。"""
+    completed = _run(
+        [executable, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
+        required=False,
+    )
+    if completed is None or completed.returncode != 0:
+        return False
+    parts = completed.stdout.strip().split()
+    if len(parts) != 2 or not all(item.isdigit() for item in parts):
+        return False
+    return (int(parts[0]), int(parts[1])) >= _PYTHON_MIN
+
+
+def _run(args: list[str], required: bool = True, timeout: int = 30) -> subprocess.CompletedProcess[str] | None:
     """执行系统命令。失败时抛出简短的业务错误。"""
     try:
-        completed = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+        completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         if not required:
             return None

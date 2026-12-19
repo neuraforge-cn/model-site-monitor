@@ -31,8 +31,9 @@ class Settings(BaseSettings):
     )
 
     project_root: str = Field(default="/www/wwwroot/projects", description="Nginx 静态根目录，一级子目录是一个项目")
-    app_root: str = Field(default="/www/wwwroot/apps", description="Node 和 Go 工程目录，不对外直接暴露文件")
+    app_root: str = Field(default="/www/wwwroot/apps", description="Node、Go 和 Python 工程目录，不对外直接暴露文件")
     node_bin: str = Field(default="node", description="Node 可执行文件，填命令名或绝对路径")
+    python_bin: str = Field(default="python3", description="Python 可执行文件，填命令名或绝对路径，需 3.9 及以上")
     app_user: str = Field(default="siteapp", description="Web 工程的运行用户")
     nginx_bin: str = Field(default="/www/server/nginx/sbin/nginx", description="Nginx 可执行文件")
     nginx_app_conf: str = Field(

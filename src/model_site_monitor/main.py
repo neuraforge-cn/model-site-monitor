@@ -13,6 +13,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from model_site_monitor.api.admin import admin_router, auth_router
 from model_site_monitor.api.proxy import router as proxy_router
+from model_site_monitor.api.web_proxy import router as web_proxy_router
 from model_site_monitor.api.routes import api_router, router
 from model_site_monitor.api.schemas import Result
 from model_site_monitor.config.settings import get_settings
@@ -81,6 +82,7 @@ app.include_router(api_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(proxy_router)
+app.include_router(web_proxy_router)
 app.mount("/mcp", mcp_http_app)
 
 
@@ -130,7 +132,7 @@ def _mount_frontend() -> None:
     @app.get("/{full_path:path}")
     def frontend(full_path: str) -> FileResponse:
         """返回前端页面。接口和健康检查以外的路径回到首页。"""
-        if full_path == "p" or full_path.startswith("p/"):
+        if full_path == "p" or full_path.startswith("p/") or full_path == "s" or full_path.startswith("s/"):
             raise HTTPException(status_code=404, detail="文件不存在")
         candidate = (STATIC_DIR / full_path).resolve()
         if candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:

@@ -25,14 +25,14 @@ class AdminUser(Base):
 
 
 class WebApp(Base):
-    """一个 Node 或 Go 的 Web 工程。"""
+    """一个 Node、Go 或 Python 的 Web 工程。"""
 
     __tablename__ = "web_app"
-    __table_args__ = {"comment": "Node 或 Go Web 工程"}
+    __table_args__ = {"comment": "Node、Go 或 Python Web 工程"}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, comment="主键")
     name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, comment="项目目录名")
-    runtime: Mapped[str] = mapped_column(String(16), nullable=False, comment="运行类型：node 或 go")
+    runtime: Mapped[str] = mapped_column(String(16), nullable=False, comment="运行类型：node、go 或 python")
     root_path: Mapped[str] = mapped_column(String(1024), nullable=False, comment="项目目录绝对路径")
     command_json: Mapped[str] = mapped_column(String(1024), nullable=False, comment="启动参数 JSON 数组，不经过 shell")
     port: Mapped[int] = mapped_column(Integer, nullable=False, comment="本机监听端口，只绑定 127.0.0.1")
