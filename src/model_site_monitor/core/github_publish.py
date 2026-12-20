@@ -46,6 +46,40 @@ def is_mcp_published(project_dir: Path) -> bool:
     return isinstance(data, dict) and data.get("source") == "mcp"
 
 
+def ensure_git_args_when_known(
+    saved: dict[str, str],
+    branch: str,
+    git_url: str,
+) -> tuple[str, str]:
+    """已有分支和 Git 地址时必须传入；新工程没有这些信息时允许不传。"""
+    branch_name = (branch or "").strip()
+    repo_url = (git_url or "").strip()
+    known_branch = str(saved.get("branch") or "").strip()
+    known_url = str(saved.get("git_url") or saved.get("github_url") or "").strip()
+    if known_branch and known_url and (not branch_name or not repo_url):
+        raise AppError(
+            400,
+            "该工程已有分支和 Git 地址，必须传入 branch 和 git_url。"
+            "branch 填当前分支，例如 feature/login、develop；"
+            "git_url 填当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。"
+            "新工程没有这些信息时可以不传",
+        )
+    return branch_name, repo_url
+
+
+def saved_project_git(project_name: str) -> dict[str, str]:
+    """读取已发布静态站点或 Web 工程记下的 Git 地址和分支。"""
+    settings = get_settings()
+    empty = {"git_url": "", "github_url": "", "branch": ""}
+    for root in (settings.project_root, settings.app_root):
+        path = Path(root) / project_name
+        if path.is_dir():
+            info = read_publish_git(path)
+            if info["branch"] or info["git_url"] or info["github_url"]:
+                return info
+    return empty
+
+
 def read_publish_git(project_dir: Path) -> dict[str, str]:
     """读取项目目录里记下的 Git 地址和分支。没有记录时返回空字符串。"""
     path = project_dir / MARKER_NAME

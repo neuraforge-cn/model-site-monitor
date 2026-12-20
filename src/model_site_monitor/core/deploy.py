@@ -16,7 +16,11 @@ from model_site_monitor.core.description import (
     remember_published_at,
 )
 from model_site_monitor.core.entries import project_entries
-from model_site_monitor.core.github_publish import publish_mcp_project, read_publish_git
+from model_site_monitor.core.github_publish import (
+    ensure_git_args_when_known,
+    publish_mcp_project,
+    read_publish_git,
+)
 from model_site_monitor.core.service import AppError, get_site, run_scan
 
 _deploy_lock = threading.Lock()
@@ -91,6 +95,8 @@ def deploy_static_archive(
         if target.exists() and not target.is_dir():
             raise AppError(400, "同名路径不是目录")
         action = "update" if target.is_dir() else "create"
+        saved = read_publish_git(target) if target.is_dir() else {"git_url": "", "github_url": "", "branch": ""}
+        branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
         deploy_project(name, package_path, overwrite=True)
         summary = remember_description(target, description, note)
         remember_published_at(name)

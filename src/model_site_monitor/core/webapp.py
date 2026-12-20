@@ -17,7 +17,11 @@ from sqlalchemy import select
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import DeployResult, _extract_zip, _safe_name
 from model_site_monitor.core.description import _from_text, detect_directory_description
-from model_site_monitor.core.github_publish import publish_mcp_project, read_publish_git
+from model_site_monitor.core.github_publish import (
+    ensure_git_args_when_known,
+    publish_mcp_project,
+    read_publish_git,
+)
 from model_site_monitor.core.service import AppError
 from model_site_monitor.db.models import WebApp
 from model_site_monitor.db.session import session_scope
@@ -60,6 +64,8 @@ def deploy_web_archive(
             raise AppError(400, "项目名称不合法")
         staging = root / f".staging-{name}"
         backup = root / f".backup-{name}"
+        saved = read_publish_git(target) if target.is_dir() else {"git_url": "", "github_url": "", "branch": ""}
+        branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir()

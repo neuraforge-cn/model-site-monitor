@@ -3,16 +3,23 @@
 import base64
 import binascii
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlparse
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
-from model_site_monitor.core.github_publish import list_github_commits, pull_github_project
+from model_site_monitor.core.github_publish import (
+    ensure_git_args_when_known,
+    list_github_commits,
+    pull_github_project,
+    saved_project_git,
+)
 from model_site_monitor.core.json_file import read_project_json, update_project_json
 from model_site_monitor.core.mcp_context import current_mcp_user
 from model_site_monitor.core.mcp_token import authenticate_mcp_token, parse_mcp_body, record_mcp_call
@@ -29,14 +36,16 @@ mcp_server = MCPServer(
         "目录不存在则新增，目录已存在则更新并重启。"
         "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
         "没有说明时，从首页标题或简介自动补上描述。"
-        "部署时传入当前分支 branch 和 Git 地址 git_url。"
-        "git_url 可以是 https://github.com/组织/仓库.git、SSH 地址或 组织/仓库。"
-        "未传 git_url 时，使用 neuraforge-cn 下与项目同名的仓库；未传 branch 时使用 main。"
+        "发布时根据实际情况传入 branch 和 git_url，这两个参数不是一律必填。"
+        "当前工程已有分支和 Git 地址时必须传入：branch 填当前分支，例如 feature/login、develop；"
+        "git_url 填当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。"
+        "新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。"
+        "可先列出静态项目，查看已发布工程是否已有 branch 和 git_url。"
         "先查看目标仓库是否已存在。没有仓库则新建，写入 MCP 标识文件，并推送到指定分支。"
         "已有仓库且目标分支或 main 上有 MCP 标识文件时，再提交并推送到指定分支。"
         "已有仓库但没有标识文件时，不向 GitHub 提交，由用户自行提交。"
         "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
-        "拉取代码前，先按同样的 git_url 和 branch 查询提交记录，和本地提交号比对。"
+        "拉取代码前，按同样的 git_url 和 branch 查询提交记录，和本地提交号比对。已有这些信息时必须传入，没有时可以不传。"
         "确认需要更新后，再按项目名、Git 地址和分支拉取代码，并以 zip 的 base64 回传。"
         "覆盖写入项目 JSON 时，可向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
         "读取已发布项目的 JSON 时，使用读取项目 JSON 工具，只支持 JSON 文件。"
@@ -45,25 +54,39 @@ mcp_server = MCPServer(
 )
 
 
+_BRANCH_FIELD = Field(
+    default="",
+    description="当前分支，例如 feature/login、develop。工程已有该信息时必须传入；新工程没有时可以不传。",
+)
+_GIT_URL_FIELD = Field(
+    default="",
+    description="当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。工程已有该信息时必须传入；新工程没有时可以不传。",
+)
+
+
 @mcp_server.tool(title="上传静态项目")
 def deploy_static_project(
     project_name: str,
     archive_base64: str,
+    branch: Annotated[str, _BRANCH_FIELD] = "",
+    git_url: Annotated[str, _GIT_URL_FIELD] = "",
     description: str = "",
     note: str = "",
-    branch: str = "",
-    git_url: str = "",
 ) -> dict[str, object]:
     """上传一个静态站点 zip，并按目录名判断新增或更新。
 
-    输入：项目目录名、zip 的 base64、显式描述、用户原话、分支、Git 地址。
+    请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
+    当前工程已有分支和 Git 地址时必须传入。
+    branch：当前分支，例如 feature/login、develop。
+    git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
+    新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。
+    可先调用列出静态项目，查看该工程是否已有 branch 和 git_url。
+    输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、项目描述，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或大小不合法时抛出 ValueError。
     description 可直接给描述。note 放用户的自然语言，例如「描述：智慧园区三维展示」。
     两者都空时，从首页标题、简介或 README 自动识别。
     需要向 GitHub 提交时，note 或 description 会作为本次功能变更说明。
-    branch 填当前分支，例如 feature/login。git_url 填当前仓库地址。
-    未传 branch 时推送到 main；未传 git_url 时推送到组织下与项目同名的仓库。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
@@ -96,14 +119,20 @@ def deploy_static_project(
 def deploy_web_project(
     project_name: str,
     archive_base64: str,
+    branch: Annotated[str, _BRANCH_FIELD] = "",
+    git_url: Annotated[str, _GIT_URL_FIELD] = "",
     description: str = "",
     note: str = "",
-    branch: str = "",
-    git_url: str = "",
 ) -> dict[str, object]:
     """上传一个 Node、Go 或 Python 的 Web 工程，并按目录名判断新增或更新。
 
-    输入：项目目录名、zip 的 base64、显式描述、用户原话、分支、Git 地址。
+    请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
+    当前工程已有分支和 Git 地址时必须传入。
+    branch：当前分支，例如 feature/login、develop。
+    git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
+    新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。
+    可先调用列出静态项目，查看该工程是否已有 branch 和 git_url。
+    输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、运行类型、状态，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或启动失败时抛出 ValueError。
     zip 根目录需要 app.json。runtime 为 node、go 或 python。
@@ -112,7 +141,6 @@ def deploy_web_project(
     Python 的 command 形如 ["python", "app.py"] 或 ["python", "-m", "uvicorn", "app:app"]。
     Python 不要上传 .venv；服务器会创建虚拟环境，并在存在 requirements.txt 时安装依赖。
     进程监听环境变量 PORT，对外地址是 /s/项目名/。
-    branch 填当前分支。git_url 填当前仓库地址。未传时分别使用 main 和组织下的同名仓库。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
@@ -146,19 +174,25 @@ def deploy_web_project(
 @mcp_server.tool(title="查询 GitHub 提交记录")
 def list_github_commit_log(
     project_name: str,
+    branch: Annotated[str, _BRANCH_FIELD] = "",
+    git_url: Annotated[str, _GIT_URL_FIELD] = "",
     limit: int = 20,
     local_commit: str = "",
-    branch: str = "",
-    git_url: str = "",
 ) -> dict[str, object]:
     """查询指定仓库和分支的提交记录。
 
-    输入：项目目录名、返回条数、可选的本地提交号、分支、Git 地址。
+    请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
+    当前工程已有分支和 Git 地址时必须传入。
+    branch：当前分支，例如 feature/login、develop。
+    git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
+    新工程还没有这些信息时可以不传。
+    输入：项目目录名、分支、Git 地址、返回条数、可选的本地提交号。
     输出：当前提交号、提交列表、Git 地址和分支。传入 local_commit 时同时返回是否一致。
     异常：仓库不存在、没有对应分支或条数不合法时抛出 ValueError。
-    调用方应先比对本接口，再决定是否拉取代码。未传 branch 时查询 main。
+    调用方应先比对本接口，再决定是否拉取代码。
     """
     try:
+        branch, git_url = ensure_git_args_when_known(saved_project_git(project_name), branch, git_url)
         return list_github_commits(project_name, limit, local_commit, branch, git_url)
     except AppError as exc:
         raise ValueError(exc.message) from exc
@@ -167,17 +201,23 @@ def list_github_commit_log(
 @mcp_server.tool(title="拉取 GitHub 项目")
 def pull_github_archive(
     project_name: str,
-    branch: str = "",
-    git_url: str = "",
+    branch: Annotated[str, _BRANCH_FIELD] = "",
+    git_url: Annotated[str, _GIT_URL_FIELD] = "",
 ) -> dict[str, object]:
     """从指定仓库和分支拉取项目代码，并回传给调用端。
 
-    输入：项目目录名、分支、Git 地址。未传 git_url 时，仓库名与项目目录名相同。
+    请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
+    当前工程已有分支和 Git 地址时必须传入。
+    branch：当前分支，例如 feature/login、develop。
+    git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
+    新工程还没有这些信息时可以不传。
+    输入：项目目录名、分支、Git 地址。
     输出：仓库地址、分支、提交号、文件数，以及 zip 的 base64。
     异常：仓库不存在、没有对应分支或内容超限时抛出 ValueError。
-    未传 branch 时拉取 main。压缩包不含 .git。
+    压缩包不含 .git。
     """
     try:
+        branch, git_url = ensure_git_args_when_known(saved_project_git(project_name), branch, git_url)
         return pull_github_project(project_name, branch, git_url)
     except AppError as exc:
         raise ValueError(exc.message) from exc
