@@ -22,6 +22,7 @@ class AdminUser(Base):
     password_salt: Mapped[str] = mapped_column(String(64), nullable=False, comment="口令盐，十六进制")
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin", comment="角色：admin=管理员 user=普通用户")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="创建时间")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="最近登录时间")
 
 
 class WebApp(Base):

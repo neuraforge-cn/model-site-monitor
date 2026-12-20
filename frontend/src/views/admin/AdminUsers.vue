@@ -27,6 +27,7 @@
             </a-tag>
           </template>
           <template v-else-if="column.key === 'created_at'">{{ formatTime(record.created_at) }}</template>
+          <template v-else-if="column.key === 'last_login_at'">{{ formatTime(record.last_login_at) }}</template>
           <template v-else-if="column.key === 'action'">
             <a-space>
               <a-button type="link" @click="openReset(record)">重置密码</a-button>
@@ -79,11 +80,15 @@ const columns = [
   { title: '账号', dataIndex: 'username', key: 'username' },
   { title: '角色', key: 'role' },
   { title: '创建时间', key: 'created_at' },
+  { title: '最近登录时间', key: 'last_login_at' },
   { title: '操作', key: 'action' },
 ]
 
 function formatTime(value) {
-  return String(value || '').replace('T', ' ').slice(0, 19)
+  if (!value) {
+    return '-'
+  }
+  return String(value).replace('T', ' ').slice(0, 19)
 }
 
 async function load() {

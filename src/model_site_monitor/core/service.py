@@ -58,7 +58,10 @@ def authenticate(username: str, password: str) -> bool:
         salt = bytes.fromhex(user.password_salt)
         expected = user.password_hash
         actual = _hash_password(password, salt)
-        return hmac.compare_digest(expected, actual)
+        if not hmac.compare_digest(expected, actual):
+            return False
+        user.last_login_at = datetime.now()
+        return True
 
 
 def run_scan(settings: Settings | None = None) -> int:
