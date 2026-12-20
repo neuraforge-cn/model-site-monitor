@@ -36,6 +36,8 @@ mcp_server = MCPServer(
         "目录不存在则新增，目录已存在则更新并重启。"
         "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
         "没有说明时，从首页标题或简介自动补上描述。"
+        "向 GitHub 提交代码时，提交说明写在 note 参数中；note 为空时才使用 description。"
+        "note 必须使用中文描述本次变更，不能全是英文。"
         "发布时根据实际情况传入 branch 和 git_url，这两个参数不是一律必填。"
         "当前工程已有分支和 Git 地址时必须传入：branch 填当前分支，例如 feature/login、develop；"
         "git_url 填当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。"
@@ -44,7 +46,7 @@ mcp_server = MCPServer(
         "先查看目标仓库是否已存在。没有仓库则新建，写入 MCP 标识文件，并推送到指定分支。"
         "已有仓库且目标分支或 main 上有 MCP 标识文件时，再提交并推送到指定分支。"
         "已有仓库但没有标识文件时，不向 GitHub 提交，由用户自行提交。"
-        "向 GitHub 提交时，用本次部署的说明和实际变更文件写提交信息。"
+        "向 GitHub 提交时，用 note 中的中文说明和实际变更文件写提交信息。"
         "拉取代码前，按同样的 git_url 和 branch 查询提交记录，和本地提交号比对。已有这些信息时必须传入，没有时可以不传。"
         "确认需要更新后，再按项目名、Git 地址和分支拉取代码，并以 zip 的 base64 回传。"
         "覆盖写入项目 JSON 时，可向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
@@ -62,6 +64,14 @@ _GIT_URL_FIELD = Field(
     default="",
     description="当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。工程已有该信息时必须传入；新工程没有时可以不传。",
 )
+_NOTE_FIELD = Field(
+    default="",
+    description="本次发布的代码提交说明。请写在这个参数里，使用中文描述本次变更，不能全是英文。",
+)
+_DESCRIPTION_FIELD = Field(
+    default="",
+    description="项目描述。note 为空时，也会作为 Git 提交说明的补充；如填写请使用中文，不能全是英文。",
+)
 
 
 @mcp_server.tool(title="上传静态项目")
@@ -70,8 +80,8 @@ def deploy_static_project(
     archive_base64: str,
     branch: Annotated[str, _BRANCH_FIELD] = "",
     git_url: Annotated[str, _GIT_URL_FIELD] = "",
-    description: str = "",
-    note: str = "",
+    description: Annotated[str, _DESCRIPTION_FIELD] = "",
+    note: Annotated[str, _NOTE_FIELD] = "",
 ) -> dict[str, object]:
     """上传一个静态站点 zip，并按目录名判断新增或更新。
 
@@ -81,12 +91,13 @@ def deploy_static_project(
     git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
     新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。
     可先调用列出静态项目，查看该工程是否已有 branch 和 git_url。
+    向 GitHub 提交代码时，提交说明写在 note 参数中；note 为空时才使用 description。
+    note 必须使用中文描述本次变更，不能全是英文。例如「发布园区三维展示首页」。
     输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、项目描述，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或大小不合法时抛出 ValueError。
     description 可直接给描述。note 放用户的自然语言，例如「描述：智慧园区三维展示」。
     两者都空时，从首页标题、简介或 README 自动识别。
-    需要向 GitHub 提交时，note 或 description 会作为本次功能变更说明。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
@@ -121,8 +132,8 @@ def deploy_web_project(
     archive_base64: str,
     branch: Annotated[str, _BRANCH_FIELD] = "",
     git_url: Annotated[str, _GIT_URL_FIELD] = "",
-    description: str = "",
-    note: str = "",
+    description: Annotated[str, _DESCRIPTION_FIELD] = "",
+    note: Annotated[str, _NOTE_FIELD] = "",
 ) -> dict[str, object]:
     """上传一个 Node、Go 或 Python 的 Web 工程，并按目录名判断新增或更新。
 
@@ -132,6 +143,8 @@ def deploy_web_project(
     git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
     新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。
     可先调用列出静态项目，查看该工程是否已有 branch 和 git_url。
+    向 GitHub 提交代码时，提交说明写在 note 参数中；note 为空时才使用 description。
+    note 必须使用中文描述本次变更，不能全是英文。例如「更新登录页并修复验证码校验」。
     输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、运行类型、状态，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或启动失败时抛出 ValueError。
@@ -262,10 +275,14 @@ def read_published_json(project_name: str, path: str) -> dict[str, object]:
 
 
 @mcp_server.tool(title="发布监测服务")
-def publish_monitor(archive_base64: str, note: str = "") -> dict[str, object]:
+def publish_monitor(
+    archive_base64: str,
+    note: Annotated[str, _NOTE_FIELD] = "",
+) -> dict[str, object]:
     """上传监测服务源码压缩包并发布。只有管理员令牌可以调用。
 
     输入：zip 的 base64、本次功能变更说明。
+    本次发布说明写在 note 参数中，必须使用中文，不能全是英文。
     输出：安装目录、依赖是否变化、重启状态。
     异常：非管理员、压缩包不合法或替换失败时抛出 ValueError。
     压缩包只需包含 src、requirements.txt 和 deploy，不要带口令、数据库或虚拟环境。
