@@ -189,12 +189,14 @@ async function openEntry(event, site, entry) {
     return
   }
   const path = servicePath(entry.url)
-  if (!path.startsWith('/p/')) {
+  if (!path.startsWith('/p/') && !path.startsWith('/s/')) {
     return
   }
   event.preventDefault()
   try {
-    await issueAccess(path)
+    if (path.startsWith('/p/')) {
+      await issueAccess(path)
+    }
     if (event.metaKey || event.ctrlKey || event.shiftKey) {
       window.open(path, '_blank')
       return
@@ -242,7 +244,10 @@ async function confirmShare() {
   shareCopied.value = false
   try {
     const path = servicePath(shareTarget.value)
-    const access = path.startsWith('/p/') ? await issueAccess(path, shareTtl.value, false) : { url: shareTarget.value, expires_in: shareTtl.value }
+    if (!path.startsWith('/p/') && !path.startsWith('/s/')) {
+      throw new Error('入口地址不完整')
+    }
+    const access = await issueAccess(path, shareTtl.value, false)
     shareUrl.value = access.url
     try {
       if (navigator.clipboard && window.isSecureContext) {

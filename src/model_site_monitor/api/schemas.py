@@ -103,7 +103,7 @@ class UploadResult(BaseModel):
 
 
 class AccessIssue(BaseModel):
-    """签发静态项目访问令牌。"""
+    """签发静态项目或 Web 服务访问令牌。"""
 
     path: str = Field(min_length=1, max_length=1024)
     ttl_seconds: int | None = Field(default=None, ge=60, le=604800, description="分享有效期秒数，空则用默认两小时")

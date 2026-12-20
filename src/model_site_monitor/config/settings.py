@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     admin_username: str = Field(default="admin", min_length=1, description="管理员账号")
     admin_password: str = Field(min_length=8, description="管理员初始口令")
     scan_interval_seconds: int = Field(default=5, ge=5, le=86400, description="定时扫描间隔秒")
-    access_token_ttl_seconds: int = Field(default=7200, ge=60, le=604800, description="静态项目访问令牌默认有效期，秒")
+    access_token_ttl_seconds: int = Field(default=7200, ge=60, le=604800, description="静态项目和 Web 服务访问令牌默认有效期，秒")
     service_check_token: str = Field(default="", description="开发自检固定令牌，可打开全部 /p/ 和 /s/ 服务；空则关闭")
     upload_max_bytes: int = Field(default=524288000, ge=1, description="单个项目压缩包上限，字节")
     mcp_token: str = Field(default="", description="原全局 MCP 令牌，启动时固定签发给管理员，不可变更")

@@ -7,7 +7,12 @@ from fastapi.responses import JSONResponse
 
 from model_site_monitor.api.schemas import AccessIssue, EntryView, JsonFileUpdate, Result, SiteView
 from model_site_monitor.config.settings import get_settings
-from model_site_monitor.core.access import apply_access_cookie, apply_standalone_cookie, issue_access
+from model_site_monitor.core.access import (
+    apply_access_cookie,
+    apply_standalone_cookie,
+    apply_web_access_cookie,
+    issue_access,
+)
 from model_site_monitor.core.auth import require_login
 from model_site_monitor.core.description import project_description, project_published_at
 from model_site_monitor.core.entries import project_entries
@@ -41,6 +46,9 @@ def issue_project_access(payload: AccessIssue, request: Request) -> JSONResponse
     require_login(request)
     data = issue_access(payload.path, payload.ttl_seconds)
     response = JSONResponse(ok(data).model_dump())
+    if data.get("kind") == "s":
+        apply_web_access_cookie(response, str(data["project"]), str(data["token"]))
+        return response
     apply_access_cookie(response, str(data["project"]), str(data["token"]))
     if payload.framed:
         apply_standalone_cookie(response, str(data["project"]), str(data["token"]), enabled=False)
