@@ -20,6 +20,8 @@ def _ensure_user_role(engine) -> None:
         names = {row[1] for row in columns}
         if "role" not in names:
             connection.execute(text("ALTER TABLE admin_user ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'admin'"))
+        if "last_login_at" not in names:
+            connection.execute(text("ALTER TABLE admin_user ADD COLUMN last_login_at DATETIME"))
 
 
 def _ensure_mcp_token_locked(engine) -> None:

@@ -21,6 +21,7 @@ def list_users() -> list[dict[str, object]]:
                 "username": user.username,
                 "role": user.role,
                 "created_at": user.created_at,
+                "last_login_at": user.last_login_at,
             }
             for user in rows
         ]
@@ -47,7 +48,13 @@ def create_user(username: str, password: str, role: str = "user") -> dict[str, o
         )
         session.add(user)
         session.flush()
-        return {"id": user.id, "username": user.username, "role": user.role, "created_at": user.created_at}
+        return {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "created_at": user.created_at,
+            "last_login_at": user.last_login_at,
+        }
 
 
 def change_password(user_id: int, password: str) -> None:
