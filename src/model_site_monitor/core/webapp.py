@@ -17,7 +17,7 @@ from sqlalchemy import select
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import DeployResult, _extract_zip, _safe_name
 from model_site_monitor.core.description import _from_text, detect_directory_description
-from model_site_monitor.core.github_publish import publish_mcp_project
+from model_site_monitor.core.github_publish import publish_mcp_project, read_publish_git
 from model_site_monitor.core.service import AppError
 from model_site_monitor.db.models import WebApp
 from model_site_monitor.db.session import session_scope
@@ -39,11 +39,13 @@ def deploy_web_archive(
     package_path: Path,
     description: str = "",
     note: str = "",
+    branch: str = "",
+    git_url: str = "",
 ) -> DeployResult:
     """按目录名部署 Node、Go 或 Python 工程。目录不存在为新增，已存在为更新。
 
-    输入：项目目录名、zip 路径、显式描述、自然语言说明。
-    输出：新增或更新、对外入口和描述。
+    输入：项目目录名、zip 路径、显式描述、自然语言说明、分支、Git 地址。
+    输出：新增或更新、对外入口、描述，以及本次使用的 Git 地址和分支。
     异常：包不合法、进程起不来或反代失败时抛出 AppError，并恢复上一版。
     """
     with _deploy_lock:
@@ -81,7 +83,7 @@ def deploy_web_archive(
                 _wait_health(port, health)
                 _publish_nginx()
                 _set_status(name, "running")
-                github_url = publish_mcp_project(target, name, action, summary, note)
+                published = publish_mcp_project(target, name, action, summary, note, branch, git_url)
                 if backup.exists():
                     shutil.rmtree(backup)
             except Exception:
@@ -98,7 +100,9 @@ def deploy_web_archive(
             root_path=str(target),
             description=summary,
             entries=(("进入", public_url),),
-            github_url=github_url,
+            github_url=published["github_url"],
+            git_url=published["git_url"],
+            branch=published["branch"],
         )
 
 
@@ -126,6 +130,7 @@ def list_web_projects() -> list[dict[str, object]]:
                     "port": app.port,
                     "id": _WEB_ID_BASE + app.id,
                     "updated_at": app.updated_at,
+                    **read_publish_git(Path(app.root_path)),
                 }
             )
         if not Path(settings.app_root).exists():

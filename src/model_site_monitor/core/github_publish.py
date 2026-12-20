@@ -1,4 +1,4 @@
-"""把 MCP 发布的项目推送到 neuraforge-cn 的 main 分支。"""
+"""把 MCP 发布的项目推送到指定 Git 仓库和分支。"""
 
 import base64
 import json
@@ -18,6 +18,20 @@ from model_site_monitor.core.service import AppError
 
 MARKER_NAME = ".mcp-publish.json"
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_ORG_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_HTTPS_GIT = re.compile(
+    r"^https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+_SSH_GIT = re.compile(
+    r"^git@github\.com:([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+?)(?:\.git)?$",
+    re.IGNORECASE,
+)
+_SHORT_GIT = re.compile(
+    r"^(?:github\.com/)?([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/([A-Za-z0-9._-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+_BRANCH_FORBIDDEN = set(" ~^:?*[\\")
 
 
 def is_mcp_published(project_dir: Path) -> bool:
@@ -32,48 +46,76 @@ def is_mcp_published(project_dir: Path) -> bool:
     return isinstance(data, dict) and data.get("source") == "mcp"
 
 
+def read_publish_git(project_dir: Path) -> dict[str, str]:
+    """读取项目目录里记下的 Git 地址和分支。没有记录时返回空字符串。"""
+    path = project_dir / MARKER_NAME
+    empty = {"git_url": "", "github_url": "", "branch": ""}
+    if not path.is_file():
+        return empty
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    git_url = str(data.get("git_url") or "").strip()
+    github_url = str(data.get("github_url") or "").strip()
+    branch = str(data.get("branch") or "").strip()
+    if not github_url and git_url.endswith(".git"):
+        github_url = git_url[:-4]
+    return {"git_url": git_url, "github_url": github_url, "branch": branch}
+
+
 def publish_mcp_project(
     project_dir: Path,
     project_name: str,
     action: str = "update",
     description: str = "",
     note: str = "",
-) -> str:
-    """按仓库和标识文件决定是否由 MCP 推送到 main。
+    branch: str = "",
+    git_url: str = "",
+) -> dict[str, str]:
+    """按仓库、分支和标识文件决定是否由 MCP 推送。
 
-    输入：已部署的项目目录、目录名、新增或更新、描述、用户原话。
-    输出：GitHub 仓库地址。已有仓库但没有 MCP 标识时只返回地址，不提交。
-    异常：名称、令牌、建库或推送失败时抛出 AppError。只推送 main。
+    输入：已部署的项目目录、目录名、新增或更新、描述、用户原话、分支、Git 地址。
+    输出：Git 地址、仓库页面地址和实际推送分支。已有仓库但没有 MCP 标识时只返回地址，不提交。
+    异常：名称、分支、地址、令牌、建库或推送失败时抛出 AppError。
     """
     settings = get_settings()
     if not settings.github_token:
         raise AppError(500, "未配置 GitHub 令牌，无法核对仓库")
     if _REPO_NAME.fullmatch(project_name) is None:
         raise AppError(400, "项目名称不能作为 GitHub 仓库名")
-    github_url = f"https://github.com/{settings.github_org}/{project_name}"
-    repo_exists = _repo_exists(project_name, settings.github_org, settings.github_token)
-    if repo_exists and not _remote_has_marker(project_name, settings.github_org, settings.github_token):
-        return github_url
-    _write_marker(project_dir, project_name, settings.github_org)
+    target = resolve_publish_target(project_name, branch, git_url)
+    repo_exists = _repo_exists(target["repo"], target["org"], settings.github_token)
+    if repo_exists and not _remote_has_marker(
+        target["repo"],
+        target["org"],
+        settings.github_token,
+        target["branch"],
+    ):
+        return _publish_view(target)
+    _write_marker(project_dir, project_name, target)
     if not is_mcp_published(project_dir):
         raise AppError(500, "MCP 标识文件没有写成")
     if not repo_exists:
-        _create_repo(project_name, settings.github_org, settings.github_token)
-    _commit_and_push(project_dir, project_name, settings, action, description, note)
-    _keep_main_default(project_name, settings.github_org, settings.github_token)
-    return github_url
+        _create_repo(target["repo"], target["org"], settings.github_token, target["branch"])
+    _commit_and_push(project_dir, target, settings, action, description, note)
+    return _publish_view(target)
 
 
 def list_github_commits(
     project_name: str,
     limit: int = 20,
     local_commit: str = "",
+    branch: str = "",
+    git_url: str = "",
 ) -> dict[str, object]:
-    """读取仓库 main 的提交记录，供调用方和本地提交号比对。
+    """读取指定仓库和分支的提交记录，供调用方和本地提交号比对。
 
-    输入：仓库名、返回条数、可选的本地提交号。
-    输出：当前 main 提交号、提交列表，以及是否与本地一致。
-    异常：名称不合法、仓库不存在或查询失败时抛出 AppError。
+    输入：仓库名、返回条数、可选的本地提交号、分支、Git 地址。
+    输出：当前提交号、提交列表，以及是否与本地一致。
+    异常：名称、分支、地址不合法，仓库不存在或查询失败时抛出 AppError。
     """
     settings = get_settings()
     if not settings.github_token:
@@ -82,15 +124,17 @@ def list_github_commits(
         raise AppError(400, "项目名称不能作为 GitHub 仓库名")
     if limit < 1 or limit > 100:
         raise AppError(400, "提交记录条数需要在 1 到 100 之间")
-    if not _repo_exists(project_name, settings.github_org, settings.github_token):
+    target = resolve_publish_target(project_name, branch, git_url)
+    if not _repo_exists(target["repo"], target["org"], settings.github_token):
         raise AppError(404, "GitHub 上没有这个仓库")
+    encoded_branch = urllib.parse.quote(target["branch"], safe="")
     status, body = _api(
         "GET",
-        f"/repos/{settings.github_org}/{project_name}/commits?sha=main&per_page={limit}",
+        f"/repos/{target['org']}/{target['repo']}/commits?sha={encoded_branch}&per_page={limit}",
         settings.github_token,
     )
     if status == 404:
-        raise AppError(404, "仓库没有 main 分支")
+        raise AppError(404, f"仓库没有 {target['branch']} 分支")
     if status != 200 or not isinstance(body, list):
         raise AppError(500, "查询 GitHub 提交记录失败")
     commits = [_commit_view(item) for item in body if isinstance(item, dict)]
@@ -99,8 +143,9 @@ def list_github_commits(
     matched = _commits_match(head, local)
     return {
         "project_name": project_name,
-        "github_url": f"https://github.com/{settings.github_org}/{project_name}",
-        "branch": "main",
+        "github_url": target["github_url"],
+        "git_url": target["git_url"],
+        "branch": target["branch"],
         "head": head,
         "local_commit": local,
         "matched": matched if local else False,
@@ -108,19 +153,24 @@ def list_github_commits(
     }
 
 
-def pull_github_project(project_name: str) -> dict[str, object]:
-    """从组织仓库的 main 拉取代码，并打包回传给调用端。
+def pull_github_project(
+    project_name: str,
+    branch: str = "",
+    git_url: str = "",
+) -> dict[str, object]:
+    """从指定仓库和分支拉取代码，并打包回传给调用端。
 
-    输入：仓库名，与项目目录名相同。
+    输入：仓库名，以及可选的分支和 Git 地址。
     输出：仓库地址、分支、提交号和 zip 的 base64。
-    异常：名称不合法、仓库不存在、没有 main 或内容超限时抛出 AppError。
+    异常：名称、分支、地址不合法，仓库不存在、没有对应分支或内容超限时抛出 AppError。
     """
     settings = get_settings()
     if not settings.github_token:
         raise AppError(500, "未配置 GitHub 令牌，无法拉取仓库")
     if _REPO_NAME.fullmatch(project_name) is None:
         raise AppError(400, "项目名称不能作为 GitHub 仓库名")
-    if not _repo_exists(project_name, settings.github_org, settings.github_token):
+    target = resolve_publish_target(project_name, branch, git_url)
+    if not _repo_exists(target["repo"], target["org"], settings.github_token):
         raise AppError(404, "GitHub 上没有这个仓库")
     work_root = Path(settings.data_dir) / "github-pull"
     checkout = work_root / project_name
@@ -129,14 +179,15 @@ def pull_github_project(project_name: str) -> dict[str, object]:
         shutil.rmtree(checkout)
     work_root.mkdir(parents=True, exist_ok=True)
     try:
-        _clone_main(checkout, project_name, settings)
+        _clone_branch(checkout, target, settings)
         commit = _git(str(checkout.resolve()), ["rev-parse", "HEAD"])
         archive_bytes = _zip_checkout(checkout, package_path, settings.upload_max_bytes)
         payload = base64.b64encode(package_path.read_bytes()).decode("ascii")
         return {
             "project_name": project_name,
-            "github_url": f"https://github.com/{settings.github_org}/{project_name}",
-            "branch": "main",
+            "github_url": target["github_url"],
+            "git_url": target["git_url"],
+            "branch": target["branch"],
             "commit": (commit.stdout or "").strip() if commit is not None else "",
             "archive_base64": payload,
             "archive_bytes": archive_bytes,
@@ -148,8 +199,75 @@ def pull_github_project(project_name: str) -> dict[str, object]:
         package_path.unlink(missing_ok=True)
 
 
+def resolve_publish_target(project_name: str, branch: str = "", git_url: str = "") -> dict[str, str]:
+    """整理发布用的组织、仓库、分支和 Git 地址。
+
+    输入：项目名、分支、Git 地址。分支为空时用 main；地址为空时用配置组织和项目名。
+    输出：org、repo、branch、git_url、github_url。
+    异常：分支或地址不合法，或不属于配置组织时抛出 AppError。
+    """
+    settings = get_settings()
+    org = settings.github_org.strip()
+    if _ORG_NAME.fullmatch(org) is None:
+        raise AppError(500, "GitHub 组织配置不正确")
+    repo = project_name
+    raw_url = (git_url or "").strip()
+    if raw_url:
+        parsed_org, parsed_repo = _parse_git_url(raw_url)
+        if parsed_org.lower() != org.lower():
+            raise AppError(400, "Git 地址必须属于当前配置的 GitHub 组织")
+        repo = parsed_repo
+    if _REPO_NAME.fullmatch(repo) is None:
+        raise AppError(400, "Git 地址中的仓库名不合法")
+    resolved_branch = _safe_branch(branch)
+    github_url = f"https://github.com/{org}/{repo}"
+    return {
+        "org": org,
+        "repo": repo,
+        "branch": resolved_branch,
+        "github_url": github_url,
+        "git_url": f"{github_url}.git",
+    }
+
+
+def _publish_view(target: dict[str, str]) -> dict[str, str]:
+    """返回给部署结果的 Git 信息。"""
+    return {
+        "github_url": target["github_url"],
+        "git_url": target["git_url"],
+        "branch": target["branch"],
+    }
+
+
+def _parse_git_url(git_url: str) -> tuple[str, str]:
+    """从 HTTPS、SSH 或 org/repo 写法里取出组织和仓库名。"""
+    text = git_url.strip()
+    for pattern in (_HTTPS_GIT, _SSH_GIT, _SHORT_GIT):
+        matched = pattern.fullmatch(text)
+        if matched is not None:
+            return matched.group(1), matched.group(2)
+    raise AppError(400, "Git 地址不合法")
+
+
+def _safe_branch(branch: str) -> str:
+    """校验分支名。空值按 main 处理，兼容原来的固定分支调用。"""
+    name = (branch or "").strip() or "main"
+    if len(name) > 200 or name in {"@", "HEAD"}:
+        raise AppError(400, "分支名称不合法")
+    if name.startswith("/") or name.endswith("/") or name.endswith("."):
+        raise AppError(400, "分支名称不合法")
+    if ".." in name or "//" in name or "@{" in name or "\\" in name:
+        raise AppError(400, "分支名称不合法")
+    if any(char in _BRANCH_FORBIDDEN or ord(char) < 32 or char == "\x7f" for char in name):
+        raise AppError(400, "分支名称不合法")
+    for part in name.split("/"):
+        if not part or part.startswith(".") or part.endswith(".lock"):
+            raise AppError(400, "分支名称不合法")
+    return name
+
+
 def _commits_match(head: str, local: str) -> bool:
-    """完整提交号或不少于 7 位的前缀相同，视为本地与 main 一致。"""
+    """完整提交号或不少于 7 位的前缀相同，视为本地与远程一致。"""
     if not head or not local:
         return False
     if head == local:
@@ -173,13 +291,16 @@ def _commit_view(item: dict[str, object]) -> dict[str, str]:
     }
 
 
-def _write_marker(project_dir: Path, project_name: str, org: str) -> None:
-    """写入或更新 MCP 发布标识。"""
+def _write_marker(project_dir: Path, project_name: str, target: dict[str, str]) -> None:
+    """写入或更新 MCP 发布标识，记下 Git 地址和分支。"""
     payload = {
         "source": "mcp",
-        "org": org,
-        "branch": "main",
+        "org": target["org"],
+        "repo": target["repo"],
+        "branch": target["branch"],
         "project": project_name,
+        "git_url": target["git_url"],
+        "github_url": target["github_url"],
         "deployed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     path = project_dir / MARKER_NAME
@@ -187,9 +308,9 @@ def _write_marker(project_dir: Path, project_name: str, org: str) -> None:
     path.chmod(0o644)
 
 
-def _repo_exists(project_name: str, org: str, token: str) -> bool:
+def _repo_exists(repo: str, org: str, token: str) -> bool:
     """查询组织里是否已有同名仓库。"""
-    status, _body = _api("GET", f"/repos/{org}/{project_name}", token)
+    status, _body = _api("GET", f"/repos/{org}/{repo}", token)
     if status == 200:
         return True
     if status == 404:
@@ -197,12 +318,22 @@ def _repo_exists(project_name: str, org: str, token: str) -> bool:
     raise AppError(500, "查询 GitHub 仓库失败")
 
 
-def _remote_has_marker(project_name: str, org: str, token: str) -> bool:
-    """查看仓库 main 分支是否已有 MCP 标识文件。"""
+def _remote_has_marker(repo: str, org: str, token: str, branch: str) -> bool:
+    """查看目标分支或 main 上是否已有 MCP 标识文件。"""
+    if _branch_has_marker(repo, org, token, branch):
+        return True
+    if branch != "main" and _branch_has_marker(repo, org, token, "main"):
+        return True
+    return False
+
+
+def _branch_has_marker(repo: str, org: str, token: str, branch: str) -> bool:
+    """查看指定分支是否已有 MCP 标识文件。分支不存在时视为没有。"""
     path = urllib.parse.quote(MARKER_NAME)
+    encoded_branch = urllib.parse.quote(branch, safe="")
     status, body = _api(
         "GET",
-        f"/repos/{org}/{project_name}/contents/{path}?ref=main",
+        f"/repos/{org}/{repo}/contents/{path}?ref={encoded_branch}",
         token,
     )
     if status == 404:
@@ -219,64 +350,48 @@ def _remote_has_marker(project_name: str, org: str, token: str) -> bool:
     return isinstance(payload, dict) and payload.get("source") == "mcp"
 
 
-def _create_repo(project_name: str, org: str, token: str) -> None:
-    """在组织下创建仓库，默认分支为 main。"""
+def _create_repo(repo: str, org: str, token: str, branch: str) -> None:
+    """在组织下创建仓库。默认分支先按本次发布分支登记。"""
     created, body = _api(
         "POST",
         f"/orgs/{org}/repos",
         token,
-        {"name": project_name, "private": True, "default_branch": "main", "auto_init": False},
+        {"name": repo, "private": True, "default_branch": branch, "auto_init": False},
     )
     if created not in {201, 422}:
         detail = body if isinstance(body, str) else "创建 GitHub 仓库失败"
         raise AppError(500, str(detail)[:300])
 
 
-def _keep_main_default(project_name: str, org: str, token: str) -> None:
-    """把仓库默认分支固定为 main。"""
-    status, body = _api("GET", f"/repos/{org}/{project_name}", token)
-    if status != 200 or not isinstance(body, dict):
-        raise AppError(500, "查询 GitHub 仓库失败")
-    if body.get("default_branch") == "main":
-        return
-    updated, detail = _api(
-        "PATCH",
-        f"/repos/{org}/{project_name}",
-        token,
-        {"default_branch": "main"},
-    )
-    if updated != 200:
-        raise AppError(500, str(detail)[:300] if detail else "无法把默认分支设为 main")
-
-
 def _commit_and_push(
     project_dir: Path,
-    project_name: str,
+    target: dict[str, str],
     settings,
     action: str,
     description: str,
     note: str,
 ) -> None:
-    """在项目目录提交当前文件，并只推送 main。"""
+    """在项目目录提交当前文件，并推送到指定分支。"""
     token = settings.github_token
     directory = str(project_dir.resolve())
-    url = f"https://github.com/{settings.github_org}/{project_name}.git"
-    _git(directory, ["init", "-b", "main"], required=False)
+    branch = target["branch"]
+    url = target["git_url"]
+    _git(directory, ["init", "-b", branch], required=False)
     _git(directory, ["init"])
-    _git(directory, ["symbolic-ref", "HEAD", "refs/heads/main"])
-    branch = _git(directory, ["rev-parse", "--abbrev-ref", "HEAD"], required=False)
-    current = (branch.stdout or "").strip() if branch is not None else ""
-    if current not in {"", "HEAD", "main"}:
-        _git(directory, ["checkout", "-B", "main"])
+    _git(directory, ["symbolic-ref", "HEAD", f"refs/heads/{branch}"])
+    current_ref = _git(directory, ["rev-parse", "--abbrev-ref", "HEAD"], required=False)
+    current = (current_ref.stdout or "").strip() if current_ref is not None else ""
+    if current not in {"", "HEAD", branch}:
+        _git(directory, ["checkout", "-B", branch])
     _ensure_origin(directory, url)
-    fetched = _git(directory, ["fetch", "origin", "main"], token=token, required=False)
+    fetched = _git(directory, ["fetch", "origin", branch], token=token, required=False)
     if fetched is not None and fetched.returncode == 0:
-        _git(directory, ["reset", "--mixed", "origin/main"])
+        _git(directory, ["reset", "--mixed", f"origin/{branch}"])
     _git(directory, ["add", "-A"])
     pending = _git(directory, ["status", "--porcelain"])
     if pending is not None and (pending.stdout or "").strip():
         subject, body = _commit_message(
-            project_name,
+            target["repo"],
             action,
             description,
             note,
@@ -294,7 +409,7 @@ def _commit_and_push(
         if body:
             commit_args.extend(["-m", body])
         _git(directory, commit_args)
-    _git(directory, ["push", "-u", "origin", "main"], token=token)
+    _git(directory, ["push", "-u", "origin", branch], token=token)
     git_dir = project_dir / ".git"
     if git_dir.is_dir():
         git_dir.chmod(0o700)
@@ -383,15 +498,35 @@ def _looks_like_fix(text: str) -> bool:
     return any(word in lowered for word in ("修复", "修正", "bug", "fix", "hotfix"))
 
 
-def _clone_main(checkout: Path, project_name: str, settings) -> None:
-    """把仓库 main 克隆到临时目录。"""
+def _clone_branch(checkout: Path, target: dict[str, str], settings) -> None:
+    """把指定分支克隆到临时目录。"""
     parent = str(checkout.parent.resolve())
-    url = f"https://github.com/{settings.github_org}/{project_name}.git"
-    _git(
+    completed = _git(
         parent,
-        ["clone", "--branch", "main", "--single-branch", "--depth", "1", url, checkout.name],
+        [
+            "clone",
+            "--branch",
+            target["branch"],
+            "--single-branch",
+            "--depth",
+            "1",
+            target["git_url"],
+            checkout.name,
+        ],
         token=settings.github_token,
+        required=False,
     )
+    if completed is None:
+        raise AppError(500, "Git 命令没有完成")
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        token = settings.github_token
+        if token:
+            detail = detail.replace(token, "***").replace(urllib.parse.quote(token, safe=""), "***")
+        lowered = detail.lower()
+        if "not found" in lowered or "remote branch" in lowered or "could not find remote branch" in lowered:
+            raise AppError(404, f"仓库没有 {target['branch']} 分支")
+        raise AppError(500, detail[:300] or "拉取 GitHub 仓库失败")
 
 
 def _zip_checkout(checkout: Path, package_path: Path, limit: int) -> int:
@@ -428,7 +563,7 @@ def _file_count(checkout: Path) -> int:
 
 
 def _ensure_origin(directory: str, url: str) -> None:
-    """把 origin 固定到组织仓库，地址里不放令牌。"""
+    """把 origin 固定到目标仓库，地址里不放令牌。"""
     current = _git(directory, ["remote", "get-url", "origin"], required=False)
     if current is None or current.returncode != 0:
         _git(directory, ["remote", "add", "origin", url])

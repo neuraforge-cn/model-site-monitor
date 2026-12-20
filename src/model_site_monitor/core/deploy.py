@@ -16,7 +16,7 @@ from model_site_monitor.core.description import (
     remember_published_at,
 )
 from model_site_monitor.core.entries import project_entries
-from model_site_monitor.core.github_publish import publish_mcp_project
+from model_site_monitor.core.github_publish import publish_mcp_project, read_publish_git
 from model_site_monitor.core.service import AppError, get_site, run_scan
 
 _deploy_lock = threading.Lock()
@@ -33,6 +33,8 @@ class DeployResult:
     description: str
     entries: tuple[tuple[str, str], ...]
     github_url: str = ""
+    git_url: str = ""
+    branch: str = ""
 
 
 def list_static_projects() -> list[dict[str, object]]:
@@ -58,6 +60,7 @@ def list_static_projects() -> list[dict[str, object]]:
                 "entries": project_entries(child, public_url),
                 "root_path": str(child.resolve()),
                 "published_at": project_published_at(child),
+                **read_publish_git(child),
             }
         )
     return rows
@@ -68,11 +71,13 @@ def deploy_static_archive(
     package_path: Path,
     description: str = "",
     note: str = "",
+    branch: str = "",
+    git_url: str = "",
 ) -> DeployResult:
     """按目录名部署静态项目。目录不存在为新增，已存在为更新。
 
-    输入：项目目录名、已落盘的 zip 路径、显式描述、自然语言说明。
-    输出：新增或更新、对外入口和项目描述。
+    输入：项目目录名、已落盘的 zip 路径、显式描述、自然语言说明、分支、Git 地址。
+    输出：新增或更新、对外入口、项目描述，以及本次使用的 Git 地址和分支。
     异常：名称不合法、包损坏或超出大小时抛出 AppError。
     """
     with _deploy_lock:
@@ -89,7 +94,7 @@ def deploy_static_archive(
         deploy_project(name, package_path, overwrite=True)
         summary = remember_description(target, description, note)
         remember_published_at(name)
-        github_url = publish_mcp_project(target, name, action, summary, note)
+        published = publish_mcp_project(target, name, action, summary, note, branch, git_url)
         public_base = settings.project_public_base.rstrip("/")
         public_url = f"{public_base}/{name}/"
         entries = tuple((item["name"], item["url"]) for item in project_entries(target, public_url))
@@ -100,7 +105,9 @@ def deploy_static_archive(
             root_path=str(target),
             description=summary,
             entries=entries,
-            github_url=github_url,
+            github_url=published["github_url"],
+            git_url=published["git_url"],
+            branch=published["branch"],
         )
 
 
