@@ -14,6 +14,7 @@ from model_site_monitor.core.access import (
     resolve_project_file,
     token_project,
 )
+from model_site_monitor.core.check_token import apply_check_cookie, has_service_check, query_has_check_token
 from model_site_monitor.core.service import AppError
 
 router = APIRouter()
@@ -33,6 +34,18 @@ def proxy_project(project: str, request: Request, path: str = "") -> Response:
         query = f"?{request.url.query}" if request.url.query else ""
         return RedirectResponse(url=f"/p/{project}/{query}", status_code=302)
     query_token = request.query_params.get("token", "")
+    if has_service_check(request):
+        try:
+            target = resolve_project_file(project, path)
+        except AppError as exc:
+            return HTMLResponse(_error_page(exc.message), status_code=exc.status_code, headers=_NO_CACHE)
+        if query_has_check_token(request):
+            response = RedirectResponse(url=_url_without_token(request), status_code=302, headers=_NO_CACHE)
+            apply_check_cookie(response)
+            return response
+        response = FileResponse(target, headers=_NO_CACHE)
+        apply_check_cookie(response)
+        return response
     token = request_token(query_token, request.cookies.get(cookie_name(project), ""))
     try:
         token_name = token_project(token)
