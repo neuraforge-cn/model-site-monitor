@@ -18,6 +18,7 @@ from model_site_monitor.core.access import (
 from model_site_monitor.core.auth import logged_in
 from model_site_monitor.core.check_token import apply_check_cookie, has_service_check, query_has_check_token
 from model_site_monitor.core.service import AppError
+from model_site_monitor.core.webapp import require_web_open
 from model_site_monitor.db.models import WebApp
 from model_site_monitor.db.session import session_scope
 
@@ -65,6 +66,12 @@ async def proxy_web_app(name: str, request: Request, path: str = "") -> Response
                 redirect += f"?{request.url.query}"
             return RedirectResponse(url=f"/login?redirect={redirect}", status_code=302)
         raise AppError(401, "请先登录")
+    try:
+        require_web_open(name)
+    except AppError as exc:
+        if request.method in {"GET", "HEAD"}:
+            return HTMLResponse(_error_page(exc.message), status_code=exc.status_code)
+        raise
     port = _app_port(name)
     target = f"http://127.0.0.1:{port}/{path}"
     query = _forward_query(request)

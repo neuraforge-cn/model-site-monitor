@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import _safe_name
-from model_site_monitor.core.service import AppError
+from model_site_monitor.core.service import AppError, require_site_open
 
 _INDEX_NAMES = ("index.html", "index.htm")
 _BLOCKED_PARTS = {".git", ".mcp-publish.json"}
@@ -188,19 +188,14 @@ def _ensure_project(project: str) -> None:
     target = (root / project).resolve()
     if root not in target.parents or not target.is_dir():
         raise AppError(404, "项目不存在")
+    require_site_open(project)
 
 
 def _ensure_web_app(name: str) -> None:
-    """Web 工程不存在时拒绝签发。"""
-    from sqlalchemy import select
+    """Web 工程不存在或已停止时拒绝签发。"""
+    from model_site_monitor.core.webapp import require_web_open
 
-    from model_site_monitor.db.models import WebApp
-    from model_site_monitor.db.session import session_scope
-
-    with session_scope() as session:
-        app = session.scalar(select(WebApp).where(WebApp.name == name))
-        if app is None:
-            raise AppError(404, "服务不存在")
+    require_web_open(name)
 
 
 def _sign(project: str, expires_at: int) -> str:

@@ -59,8 +59,8 @@ def issue_project_access(payload: AccessIssue, request: Request) -> JSONResponse
 def sites(request: Request) -> Result:
     """列出已扫描到的项目入口。"""
     require_login(request)
-    payload = [_site_view(item).model_dump() for item in list_sites()]
-    payload.extend(_web_view(item) for item in list_web_projects())
+    payload = [_site_view(item).model_dump() for item in list_sites(enabled_only=True)]
+    payload.extend(_web_view(item) for item in list_web_projects() if item.get("enabled"))
     payload.sort(key=lambda item: str(item["name"]))
     return ok(payload)
 

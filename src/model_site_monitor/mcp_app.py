@@ -24,7 +24,7 @@ from model_site_monitor.core.json_file import read_project_json, update_project_
 from model_site_monitor.core.mcp_context import current_mcp_user
 from model_site_monitor.core.mcp_token import authenticate_mcp_token, parse_mcp_body, record_mcp_call
 from model_site_monitor.core.monitor_publish import publish_monitor_archive
-from model_site_monitor.core.service import AppError
+from model_site_monitor.core.service import AppError, list_sites
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
 mcp_server = MCPServer(
@@ -307,11 +307,15 @@ def publish_monitor(
 @mcp_server.tool(title="列出静态项目")
 def list_static_services() -> list[dict[str, object]]:
     """列出已经部署的静态站点和 Web 工程。"""
+    sites = {site.name: site for site in list_sites()}
     rows: list[dict[str, object]] = list_static_projects()
     for item in rows:
+        site = sites.get(str(item["project_name"]))
+        enabled = 1 if site is None or site.enabled else 0
         item["kind"] = "static"
         item["runtime"] = ""
-        item["status"] = ""
+        item["status"] = "running" if enabled else "stopped"
+        item["enabled"] = enabled
     rows.extend(list_web_projects())
     return rows
 

@@ -74,6 +74,30 @@ export function restartWebapp(name) {
   return http.post(`/admin/webapps/${name}/restart`)
 }
 
+export function stopSite(siteId) {
+  return http.post(`/admin/sites/${siteId}/stop`)
+}
+
+export function startSite(siteId) {
+  return http.post(`/admin/sites/${siteId}/start`)
+}
+
+export function deleteSite(siteId) {
+  return http.delete(`/admin/sites/${siteId}`)
+}
+
+export function stopWebapp(name) {
+  return http.post(`/admin/webapps/${name}/stop`)
+}
+
+export function startWebapp(name) {
+  return http.post(`/admin/webapps/${name}/start`)
+}
+
+export function deleteWebapp(name) {
+  return http.delete(`/admin/webapps/${name}`)
+}
+
 export function fetchUsers() {
   return http.get('/admin/users')
 }

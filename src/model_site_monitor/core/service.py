@@ -86,10 +86,13 @@ def run_scan(settings: Settings | None = None) -> int:
     return len(scans)
 
 
-def list_sites() -> list[Site]:
-    """返回全部站点，按名称排序。"""
+def list_sites(enabled_only: bool = False) -> list[Site]:
+    """返回站点，按名称排序。enabled_only 为真时只返回仍开放访问的站点。"""
     with session_scope() as session:
-        sites = session.scalars(select(Site).order_by(Site.name)).all()
+        query = select(Site).order_by(Site.name)
+        if enabled_only:
+            query = query.where(Site.enabled == 1)
+        sites = session.scalars(query).all()
         session.expunge_all()
         return list(sites)
 
@@ -102,6 +105,35 @@ def get_site(site_id: int) -> Site:
             raise AppError(404, "站点不存在")
         session.expunge(site)
         return site
+
+
+def set_site_enabled(site_id: int, enabled: bool) -> Site:
+    """停止或启动静态站点。停止后监测站关闭对应 /p/ 入口。"""
+    with session_scope() as session:
+        site = session.get(Site, site_id)
+        if site is None:
+            raise AppError(404, "站点不存在")
+        site.enabled = 1 if enabled else 0
+        session.flush()
+        session.expunge(site)
+        logger.info("静态站点访问开关 site_id={} enabled={}", site_id, site.enabled)
+        return site
+
+
+def enable_site_by_name(name: str) -> None:
+    """重新部署后恢复静态站点访问。记录不存在时忽略。"""
+    with session_scope() as session:
+        site = session.scalar(select(Site).where(Site.name == name))
+        if site is not None:
+            site.enabled = 1
+
+
+def require_site_open(name: str) -> None:
+    """静态站点已停止时拒绝访问。尚未入库的目录仍按开放处理。"""
+    with session_scope() as session:
+        site = session.scalar(select(Site).where(Site.name == name))
+        if site is not None and not site.enabled:
+            raise AppError(503, "服务已停止")
 
 
 def list_site_assets(
@@ -209,6 +241,7 @@ def _save_scan(session: Session, item: SiteScan) -> None:
             file_count=0,
             model_count=0,
             total_bytes=0,
+            enabled=1,
         )
         session.add(site)
         session.flush()

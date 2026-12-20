@@ -15,7 +15,7 @@ from model_site_monitor.core.access import (
     token_project,
 )
 from model_site_monitor.core.check_token import apply_check_cookie, has_service_check, query_has_check_token
-from model_site_monitor.core.service import AppError
+from model_site_monitor.core.service import AppError, require_site_open
 
 router = APIRouter()
 
@@ -36,6 +36,7 @@ def proxy_project(project: str, request: Request, path: str = "") -> Response:
     query_token = request.query_params.get("token", "")
     if has_service_check(request):
         try:
+            require_site_open(project)
             target = resolve_project_file(project, path)
         except AppError as exc:
             return HTMLResponse(_error_page(exc.message), status_code=exc.status_code, headers=_NO_CACHE)
@@ -51,6 +52,7 @@ def proxy_project(project: str, request: Request, path: str = "") -> Response:
         token_name = token_project(token)
         if token_name != project:
             raise AppError(401, "分享链接无效")
+        require_site_open(project)
         target = resolve_project_file(project, path)
     except AppError as exc:
         return HTMLResponse(_error_page(exc.message), status_code=exc.status_code, headers=_NO_CACHE)

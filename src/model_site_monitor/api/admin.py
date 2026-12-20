@@ -15,9 +15,10 @@ from model_site_monitor.api.schemas import (
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.auth import ROLE_ADMIN, require_admin, require_login
 from model_site_monitor.core.mcp_token import issue_user_token, list_mcp_logs, list_user_tokens, revoke_user_token
-from model_site_monitor.core.service import AppError, authenticate, list_site_assets, list_sites, run_scan
+from model_site_monitor.core.deploy import delete_project
+from model_site_monitor.core.service import AppError, authenticate, list_site_assets, list_sites, run_scan, set_site_enabled
 from model_site_monitor.core.users import change_password, create_user, delete_user, list_users
-from model_site_monitor.core.webapp import list_web_projects, restart_web_app
+from model_site_monitor.core.webapp import delete_web_app, list_web_projects, restart_web_app, start_web_app, stop_web_app
 
 auth_router = APIRouter(prefix="/api")
 admin_router = APIRouter(prefix="/api/admin")
@@ -124,9 +125,35 @@ def admin_sites(request: Request) -> Result:
                 "model_count": site.model_count,
                 "total_bytes": site.total_bytes,
                 "scanned_at": site.scanned_at,
+                "enabled": 1 if site.enabled else 0,
+                "status": "running" if site.enabled else "stopped",
             }
         )
     return ok(rows)
+
+
+@admin_router.post("/sites/{site_id}/stop", response_model=Result)
+def admin_stop_site(site_id: int, request: Request) -> Result:
+    """停止静态站点，并关闭监测站 /p/ 入口。"""
+    current_admin(request)
+    site = set_site_enabled(site_id, False)
+    return ok({"id": site.id, "name": site.name, "status": "stopped", "enabled": 0})
+
+
+@admin_router.post("/sites/{site_id}/start", response_model=Result)
+def admin_start_site(site_id: int, request: Request) -> Result:
+    """启动静态站点，并重新开放监测站 /p/ 入口。"""
+    current_admin(request)
+    site = set_site_enabled(site_id, True)
+    return ok({"id": site.id, "name": site.name, "status": "running", "enabled": 1})
+
+
+@admin_router.delete("/sites/{site_id}", response_model=Result)
+def admin_delete_site(site_id: int, request: Request) -> Result:
+    """删除静态站点目录和监测记录。"""
+    current_admin(request)
+    delete_project(site_id)
+    return ok()
 
 
 @admin_router.get("/sites/{site_id}/assets", response_model=Result)
@@ -177,6 +204,7 @@ def admin_webapps(request: Request) -> Result:
                 "root_path": item["root_path"],
                 "description": item["description"],
                 "updated_at": item.get("updated_at"),
+                "enabled": item.get("enabled", 1),
             }
         )
     return ok(rows)
@@ -187,6 +215,27 @@ def admin_restart_webapp(name: str, request: Request) -> Result:
     """重启一个 Web 工程。"""
     current_admin(request)
     return ok(restart_web_app(name))
+
+
+@admin_router.post("/webapps/{name}/stop", response_model=Result)
+def admin_stop_webapp(name: str, request: Request) -> Result:
+    """停止一个 Web 工程，并关闭监测站 /s/ 入口。"""
+    current_admin(request)
+    return ok(stop_web_app(name))
+
+
+@admin_router.post("/webapps/{name}/start", response_model=Result)
+def admin_start_webapp(name: str, request: Request) -> Result:
+    """启动一个已停止的 Web 工程。"""
+    current_admin(request)
+    return ok(start_web_app(name))
+
+
+@admin_router.delete("/webapps/{name}", response_model=Result)
+def admin_delete_webapp(name: str, request: Request) -> Result:
+    """删除一个 Web 工程。"""
+    current_admin(request)
+    return ok(delete_web_app(name))
 
 
 @admin_router.get("/users", response_model=Result)

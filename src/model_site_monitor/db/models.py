@@ -40,6 +40,7 @@ class WebApp(Base):
     health_path: Mapped[str] = mapped_column(String(255), nullable=False, default="/", comment="健康检查路径，以 / 开头")
     description: Mapped[str] = mapped_column(String(200), nullable=False, default="", comment="项目描述")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="stopped", comment="状态：running=运行中 failed=启动失败 stopped=已停止")
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, comment="是否开放访问：0=已停止 1=开放")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="最近部署时间")
 
 
@@ -57,6 +58,7 @@ class Site(Base):
     file_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="目录内文件数")
     model_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="模型文件数")
     total_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, comment="文件总字节数")
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, comment="是否开放访问：0=已停止 1=开放")
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="最近扫描时间")
 
     assets: Mapped[list["ModelAsset"]] = relationship(

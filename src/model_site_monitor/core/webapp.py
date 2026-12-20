@@ -119,7 +119,8 @@ def list_web_projects() -> list[dict[str, object]]:
     with session_scope() as session:
         apps = session.scalars(select(WebApp).order_by(WebApp.name)).all()
         for app in apps:
-            status = _live_status(app.name, app.status)
+            enabled = 1 if app.enabled else 0
+            status = "stopped" if not enabled else _live_status(app.name, app.status)
             if status != app.status:
                 app.status = status
             public_url = web_public_url(app.name)
@@ -132,6 +133,7 @@ def list_web_projects() -> list[dict[str, object]]:
                     "root_path": app.root_path,
                     "runtime": app.runtime,
                     "status": status,
+                    "enabled": enabled,
                     "kind": "web",
                     "port": app.port,
                     "id": _WEB_ID_BASE + app.id,
@@ -151,10 +153,84 @@ def restart_web_app(name: str) -> dict[str, object]:
         app = session.scalar(select(WebApp).where(WebApp.name == project))
         if app is None:
             raise AppError(404, "Web 工程不存在")
+        if not app.enabled:
+            raise AppError(400, "服务已停止，请先启动")
     _control(project, "restart", required=True)
     status = _live_status(project, "stopped")
     _set_status(project, status)
     return {"project_name": project, "status": status}
+
+
+def stop_web_app(name: str) -> dict[str, object]:
+    """停止 Web 工程进程，并关闭监测站 /s/ 入口。"""
+    project = _web_name(name)
+    _require_web_app(project)
+    _control(project, "stop", required=True)
+    _control(project, "disable", required=False)
+    _set_enabled(project, 0, "stopped")
+    logger.info("Web 工程已停止 name={}", project)
+    return {"project_name": project, "status": "stopped", "enabled": 0}
+
+
+def start_web_app(name: str) -> dict[str, object]:
+    """启动已停止的 Web 工程，并重新开放 /s/ 入口。"""
+    project = _web_name(name)
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == project))
+        if app is None:
+            raise AppError(404, "Web 工程不存在")
+        if not Path(app.root_path).is_dir():
+            raise AppError(404, "项目目录不存在")
+        port = app.port
+        health = app.health_path
+    _control(project, "enable", required=False)
+    _control(project, "start", required=True)
+    try:
+        _wait_health(port, health)
+    except AppError:
+        _set_enabled(project, 1, "failed")
+        raise
+    _set_enabled(project, 1, "running")
+    logger.info("Web 工程已启动 name={}", project)
+    return {"project_name": project, "status": "running", "enabled": 1}
+
+
+def delete_web_app(name: str) -> dict[str, object]:
+    """删除 Web 工程：停进程、去掉 systemd 单元、删除目录和记录。"""
+    project = _web_name(name)
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == project))
+        if app is None:
+            raise AppError(404, "Web 工程不存在")
+        root_path = app.root_path
+    _control(project, "stop", required=False)
+    _remove_unit(project)
+    settings = get_settings()
+    root = Path(settings.app_root).resolve()
+    target = Path(root_path).resolve()
+    if root in target.parents and target.parent == root and target.is_dir():
+        try:
+            shutil.rmtree(target)
+        except OSError as exc:
+            logger.error("删除 Web 工程目录失败 path={} error={}", target, exc)
+            raise AppError(500, "删除项目失败") from exc
+    _delete_app(project)
+    try:
+        _publish_nginx()
+    except AppError as exc:
+        logger.error("删除后刷新反代失败 name={} error={}", project, exc.message)
+    logger.info("Web 工程已删除 name={}", project)
+    return {"project_name": project}
+
+
+def require_web_open(name: str) -> None:
+    """Web 工程已停止时拒绝访问。"""
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == name))
+        if app is None:
+            raise AppError(404, "服务不存在")
+        if not app.enabled:
+            raise AppError(503, "服务已停止")
 
 
 def web_public_url(name: str) -> str:
@@ -351,6 +427,7 @@ def _reserve(
                 health_path=health,
                 description=description,
                 status="stopped",
+                enabled=1,
                 updated_at=datetime.now(),
             )
             session.add(app)
@@ -362,6 +439,7 @@ def _reserve(
             app.health_path = health
             app.description = description
             app.status = "stopped"
+            app.enabled = 1
             app.updated_at = datetime.now()
         return port, action
 
@@ -424,6 +502,14 @@ def _sync_release(name: str, runtime: str, command: list[str], health: str) -> N
         app.health_path = health
 
 
+def _require_web_app(name: str) -> None:
+    """工程记录不存在时拒绝。"""
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == name))
+        if app is None:
+            raise AppError(404, "Web 工程不存在")
+
+
 def _set_status(name: str, status: str) -> None:
     """更新工程状态。记录不存在时忽略。"""
     with session_scope() as session:
@@ -431,6 +517,15 @@ def _set_status(name: str, status: str) -> None:
         if app is not None:
             app.status = status
             app.updated_at = datetime.now()
+
+
+def _set_enabled(name: str, enabled: int, status: str) -> None:
+    """更新工程开放开关和运行状态，不改最近部署时间。"""
+    with session_scope() as session:
+        app = session.scalar(select(WebApp).where(WebApp.name == name))
+        if app is not None:
+            app.enabled = enabled
+            app.status = status
 
 
 def _delete_app(name: str) -> None:

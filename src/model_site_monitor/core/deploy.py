@@ -21,7 +21,7 @@ from model_site_monitor.core.github_publish import (
     publish_mcp_project,
     read_publish_git,
 )
-from model_site_monitor.core.service import AppError, get_site, run_scan
+from model_site_monitor.core.service import AppError, enable_site_by_name, get_site, run_scan
 
 _deploy_lock = threading.Lock()
 
@@ -149,6 +149,7 @@ def deploy_project(project_name: str, package_path: Path, overwrite: bool) -> st
         raise
     logger.info("项目已部署 name={} path={}", name, target)
     run_scan(settings)
+    enable_site_by_name(name)
     return name
 
 
