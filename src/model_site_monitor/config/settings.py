@@ -69,6 +69,17 @@ class Settings(BaseSettings):
         default="fanjiangqi@cmict.chinamobile.com",
         description="MCP 提交使用的作者邮箱，不改全局 Git 配置",
     )
+    mysql_local_host: str = Field(default="127.0.0.1", description="线上服务连接 MySQL 的主机")
+    mysql_local_port: int = Field(default=43306, ge=1, le=65535, description="线上服务连接 MySQL 的端口")
+    mysql_remote_host: str = Field(default="8.145.62.249", description="远程连接 MySQL 的主机")
+    mysql_remote_port: int = Field(default=43306, ge=1, le=65535, description="远程连接 MySQL 的端口")
+    mysql_username: str = Field(default="root", description="MySQL 用户名")
+    mysql_password: str = Field(default="", description="MySQL 密码，只从环境变量读取")
+    redis_local_host: str = Field(default="127.0.0.1", description="线上服务连接 Redis 的主机")
+    redis_local_port: int = Field(default=46379, ge=1, le=65535, description="线上服务连接 Redis 的端口")
+    redis_remote_host: str = Field(default="8.145.62.249", description="远程连接 Redis 的主机")
+    redis_remote_port: int = Field(default=46379, ge=1, le=65535, description="远程连接 Redis 的端口")
+    redis_password: str = Field(default="", description="Redis 密码，只从环境变量读取")
 
     @property
     def database_path(self) -> Path:

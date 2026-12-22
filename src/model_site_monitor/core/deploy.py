@@ -16,6 +16,7 @@ from model_site_monitor.core.description import (
     remember_published_at,
 )
 from model_site_monitor.core.entries import project_entries
+from model_site_monitor.core.agent_status import refresh_agent_doc_after_publish
 from model_site_monitor.core.github_publish import (
     ensure_git_args_when_known,
     publish_mcp_project,
@@ -101,6 +102,7 @@ def deploy_static_archive(
         summary = remember_description(target, description, note)
         remember_published_at(name)
         published = publish_mcp_project(target, name, action, summary, note, branch, git_url)
+        refresh_agent_doc_after_publish(name, published["branch"], published["git_url"])
         public_base = settings.project_public_base.rstrip("/")
         public_url = f"{public_base}/{name}/"
         entries = tuple((item["name"], item["url"]) for item in project_entries(target, public_url))

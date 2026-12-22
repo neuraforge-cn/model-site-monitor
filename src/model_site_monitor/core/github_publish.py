@@ -6,10 +6,13 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,6 +20,12 @@ from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.service import AppError
 
 MARKER_NAME = ".mcp-publish.json"
+AGENT_DOC_NAME = "AGENT.md"
+_AGENT_DOC_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
+_AGENT_DOC_LOCK = threading.Lock()
+_AGENT_DOC_TTL_SECONDS = 300
+_AGENT_DOC_MAX_BYTES = 256 * 1024
+_AGENT_DOC_WORKERS = 8
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _ORG_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _HTTPS_GIT = re.compile(
@@ -231,6 +240,189 @@ def pull_github_project(
         if checkout.exists():
             shutil.rmtree(checkout, ignore_errors=True)
         package_path.unlink(missing_ok=True)
+
+
+def inspect_agent_doc(
+    project_name: str,
+    branch: str = "",
+    git_url: str = "",
+    fresh: bool = False,
+) -> dict[str, object]:
+    """查看发布分支上是否有 AGENT.md。文件名不区分大小写。核对失败时返回 unknown，不打断列表。"""
+    cache_key = f"{project_name}|{branch}|{git_url}"
+    now = time.time()
+    if not fresh:
+        with _AGENT_DOC_LOCK:
+            cached = _AGENT_DOC_CACHE.get(cache_key)
+            if cached and now - cached[0] < _AGENT_DOC_TTL_SECONDS:
+                return dict(cached[1])
+    result = _inspect_agent_doc(project_name, branch, git_url)
+    with _AGENT_DOC_LOCK:
+        _AGENT_DOC_CACHE[cache_key] = (time.time(), result)
+    return dict(result)
+
+
+def inspect_agent_docs(items: list[tuple[str, str, str]]) -> list[dict[str, object]]:
+    """并行核对多个项目的 AGENT.md。输出顺序与输入一致。"""
+    if not items:
+        return []
+    workers = min(_AGENT_DOC_WORKERS, len(items))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda item: inspect_agent_doc(*item), items))
+
+
+def _inspect_agent_doc(project_name: str, branch: str, git_url: str) -> dict[str, object]:
+    """实际请求 GitHub，判断仓库和 AGENT.md 是否存在。文件名不区分大小写。"""
+    empty = {
+        "agent_md": "unknown",
+        "agent_md_branch": (branch or "").strip() or "main",
+        "github_url": "",
+        "git_url": (git_url or "").strip(),
+    }
+    settings = get_settings()
+    if not settings.github_token:
+        return empty
+    try:
+        target = resolve_publish_target(project_name, branch, git_url)
+    except AppError:
+        return empty
+    empty["github_url"] = target["github_url"]
+    empty["git_url"] = target["git_url"]
+    empty["agent_md_branch"] = target["branch"]
+    try:
+        found = _branch_has_agent_doc(
+            target["repo"],
+            target["org"],
+            settings.github_token,
+            target["branch"],
+        )
+        if found is False and not _repo_exists(target["repo"], target["org"], settings.github_token):
+            empty["agent_md"] = "no_repo"
+            return empty
+    except AppError:
+        return empty
+    if found is True:
+        empty["agent_md"] = "present"
+        return empty
+    if found is False:
+        empty["agent_md"] = "missing"
+        return empty
+    return empty
+
+
+def _branch_has_agent_doc(repo: str, org: str, token: str, branch: str) -> bool | None:
+    """判断分支根目录是否有 AGENT.md。文件名不区分大小写。核对失败返回 None。"""
+    encoded_branch = urllib.parse.quote(branch, safe="")
+    list_status, listing = _api(
+        "GET",
+        f"/repos/{org}/{repo}/contents/?ref={encoded_branch}&per_page=100",
+        token,
+    )
+    if list_status == 404:
+        return False
+    if list_status != 200 or not isinstance(listing, list):
+        return None
+    expected = AGENT_DOC_NAME.lower()
+    for item in listing:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if name.lower() == expected and item.get("type") == "file":
+            return True
+    return False
+
+
+def read_agent_doc(project_name: str, branch: str = "", git_url: str = "") -> dict[str, object]:
+    """读取发布分支上的 AGENT 流程源文件。文件名不区分大小写。
+
+    输入：项目名，以及可选的分支和 Git 地址。
+    输出：实际文件名、分支、仓库地址和源文件正文。
+    异常：未配置令牌、仓库不存在、文件不存在、内容超限或读取失败时抛出 AppError。
+    """
+    settings = get_settings()
+    if not settings.github_token:
+        raise AppError(500, "未配置 GitHub 令牌，无法读取 AGENT.md")
+    if _REPO_NAME.fullmatch(project_name) is None:
+        raise AppError(400, "项目名称不能作为 GitHub 仓库名")
+    target = resolve_publish_target(project_name, branch, git_url)
+    if not _repo_exists(target["repo"], target["org"], settings.github_token):
+        raise AppError(404, "GitHub 上没有这个仓库")
+    filename = _find_agent_doc_name(
+        target["repo"],
+        target["org"],
+        settings.github_token,
+        target["branch"],
+    )
+    if not filename:
+        raise AppError(404, "仓库中没有 AGENT.md")
+    encoded_branch = urllib.parse.quote(target["branch"], safe="")
+    encoded_name = urllib.parse.quote(filename, safe="")
+    status, body = _api(
+        "GET",
+        f"/repos/{target['org']}/{target['repo']}/contents/{encoded_name}?ref={encoded_branch}",
+        settings.github_token,
+    )
+    if status == 404:
+        raise AppError(404, "仓库中没有 AGENT.md")
+    if status != 200 or not isinstance(body, dict):
+        raise AppError(500, "读取 AGENT.md 失败")
+    content = _decode_agent_doc(body)
+    return {
+        "project_name": project_name,
+        "filename": filename,
+        "branch": target["branch"],
+        "github_url": target["github_url"],
+        "git_url": target["git_url"],
+        "content": content,
+        "size": len(content.encode("utf-8")),
+    }
+
+
+def _find_agent_doc_name(repo: str, org: str, token: str, branch: str) -> str:
+    """返回分支根目录里 AGENT 流程文件的实际文件名。没有时返回空字符串。"""
+    encoded_branch = urllib.parse.quote(branch, safe="")
+    status, body = _api(
+        "GET",
+        f"/repos/{org}/{repo}/contents/{AGENT_DOC_NAME}?ref={encoded_branch}",
+        token,
+    )
+    if status == 200 and isinstance(body, dict) and body.get("type") == "file":
+        return str(body.get("name") or AGENT_DOC_NAME)
+    if status not in {200, 404}:
+        raise AppError(500, "读取 AGENT.md 失败")
+    list_status, listing = _api(
+        "GET",
+        f"/repos/{org}/{repo}/contents/?ref={encoded_branch}&per_page=100",
+        token,
+    )
+    if list_status == 404:
+        return ""
+    if list_status != 200 or not isinstance(listing, list):
+        raise AppError(500, "读取 AGENT.md 失败")
+    expected = AGENT_DOC_NAME.lower()
+    for item in listing:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        if name.lower() == expected and item.get("type") == "file":
+            return name
+    return ""
+
+
+def _decode_agent_doc(body: dict[str, object]) -> str:
+    """把 GitHub 文件内容解码成文本。超过查看上限时拒绝。"""
+    size = int(body.get("size") or 0)
+    if size > _AGENT_DOC_MAX_BYTES:
+        raise AppError(400, "AGENT.md 超过查看上限")
+    raw = str(body.get("content") or "")
+    encoding = str(body.get("encoding") or "")
+    if encoding == "base64":
+        data = base64.b64decode(raw)
+    else:
+        data = raw.encode("utf-8")
+    if len(data) > _AGENT_DOC_MAX_BYTES:
+        raise AppError(400, "AGENT.md 超过查看上限")
+    return data.decode("utf-8", "replace")
 
 
 def resolve_publish_target(project_name: str, branch: str = "", git_url: str = "") -> dict[str, str]:

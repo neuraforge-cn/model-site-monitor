@@ -1,5 +1,7 @@
 """登录会话和管理后台接口。"""
 
+from pathlib import Path
+
 from fastapi import APIRouter, Query, Request
 
 from model_site_monitor.api.schemas import (
@@ -14,9 +16,16 @@ from model_site_monitor.api.schemas import (
 )
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.auth import ROLE_ADMIN, require_admin, require_login
+from model_site_monitor.core.mcp_grants import project_grants
+from model_site_monitor.core.mcp_proxy import schema_fields, visible_catalog
+from model_site_monitor.mcp_app import mcp_server
+from mcp.server.mcpserver import MCPServer
 from model_site_monitor.core.mcp_token import issue_user_token, list_mcp_logs, list_user_tokens, revoke_user_token
 from model_site_monitor.core.deploy import delete_project
-from model_site_monitor.core.service import AppError, authenticate, list_site_assets, list_sites, run_scan, set_site_enabled
+from model_site_monitor.core.description import project_description
+from model_site_monitor.core.agent_status import agent_status_view
+from model_site_monitor.core.github_publish import read_agent_doc, read_publish_git
+from model_site_monitor.core.service import AppError, authenticate, get_site, list_site_assets, list_sites, run_scan, set_site_enabled
 from model_site_monitor.core.users import change_password, create_user, delete_user, list_users
 from model_site_monitor.core.webapp import delete_web_app, list_web_projects, restart_web_app, start_web_app, stop_web_app
 
@@ -24,14 +33,15 @@ auth_router = APIRouter(prefix="/api")
 admin_router = APIRouter(prefix="/api/admin")
 
 _MCP_TOOLS = [
-    {"name": "deploy_static_project", "title": "上传静态项目"},
-    {"name": "deploy_web_project", "title": "上传 Web 工程"},
-    {"name": "list_github_commit_log", "title": "查询 GitHub 提交记录"},
-    {"name": "pull_github_archive", "title": "拉取 GitHub 项目"},
-    {"name": "write_published_json", "title": "写入项目 JSON"},
-    {"name": "read_published_json", "title": "读取项目 JSON"},
-    {"name": "list_static_services", "title": "列出静态项目"},
-    {"name": "publish_monitor", "title": "发布监测服务"},
+    {"name": "deploy_static_project", "title": "上传静态站点压缩包。目录不存在则新增，已存在则更新。", "source": "平台"},
+    {"name": "deploy_web_project", "title": "上传 Node、Go 或 Python 的 Web 工程。包内必须有 app.json。Python 工程按原规则推送 GitHub，Node 和 Go 不推送。", "source": "平台"},
+    {"name": "list_github_commit_log", "title": "查询已发布项目在 GitHub 上的提交记录。", "source": "平台"},
+    {"name": "pull_github_archive", "title": "按项目名、仓库地址和分支拉取 GitHub 代码。", "source": "平台"},
+    {"name": "write_published_json", "title": "覆盖写入已发布项目中的 JSON 文件，文件不存在时创建。", "source": "平台"},
+    {"name": "read_published_json", "title": "读取已发布项目中的 JSON 文件。", "source": "平台"},
+    {"name": "list_static_services", "title": "列出已经部署的静态站点和 Web 工程。", "source": "平台"},
+    {"name": "get_middleware_info", "title": "查询 MySQL 和 Redis 的本机地址、远程地址和鉴权信息。", "source": "平台"},
+    {"name": "publish_monitor", "title": "上传监测服务源码压缩包并发布。只有管理员可以调用。", "source": "平台"},
 ]
 
 
@@ -115,6 +125,7 @@ def admin_sites(request: Request) -> Result:
     current_admin(request)
     rows = []
     for site in list_sites():
+        git_info = read_publish_git(Path(site.root_path))
         rows.append(
             {
                 "id": site.id,
@@ -127,9 +138,22 @@ def admin_sites(request: Request) -> Result:
                 "scanned_at": site.scanned_at,
                 "enabled": 1 if site.enabled else 0,
                 "status": "running" if site.enabled else "stopped",
+                "description": project_description(Path(site.root_path)),
+                "public_url": f"/p/{site.name}/",
+                **agent_status_view(site.agent_md, site.agent_md_branch),
+                **git_info,
             }
         )
     return ok(rows)
+
+
+@admin_router.get("/sites/{site_id}/agent-doc", response_model=Result)
+def admin_site_agent_doc(site_id: int, request: Request) -> Result:
+    """读取静态站点仓库中的 AGENT 流程源文件。"""
+    current_admin(request)
+    site = get_site(site_id)
+    git_info = read_publish_git(Path(site.root_path))
+    return ok(read_agent_doc(site.name, git_info["branch"], git_info["git_url"]))
 
 
 @admin_router.post("/sites/{site_id}/stop", response_model=Result)
@@ -205,9 +229,46 @@ def admin_webapps(request: Request) -> Result:
                 "description": item["description"],
                 "updated_at": item.get("updated_at"),
                 "enabled": item.get("enabled", 1),
+                "git_url": item.get("git_url", ""),
+                "github_url": item.get("github_url", ""),
+                "branch": item.get("branch", ""),
+                **agent_status_view(str(item.get("agent_md") or ""), str(item.get("agent_md_branch") or "")),
             }
         )
     return ok(rows)
+
+
+@admin_router.get("/agent-docs", response_model=Result)
+def admin_agent_docs(request: Request) -> Result:
+    """返回已记录的 AGENT.md 状态。列表刷新不再请求 GitHub。"""
+    current_admin(request)
+    site_rows = []
+    for site in list_sites():
+        row = {"id": site.id, "name": site.name}
+        row.update(agent_status_view(site.agent_md, site.agent_md_branch))
+        site_rows.append(row)
+    web_rows = []
+    for item in list_web_projects():
+        row = {"name": item["project_name"]}
+        row.update(agent_status_view(str(item.get("agent_md") or ""), str(item.get("agent_md_branch") or "")))
+        web_rows.append(row)
+    return ok({"sites": site_rows, "webapps": web_rows})
+
+
+@admin_router.get("/webapps/{name}/agent-doc", response_model=Result)
+def admin_web_agent_doc(name: str, request: Request) -> Result:
+    """读取 Web 工程仓库中的 AGENT 流程源文件。"""
+    current_admin(request)
+    item = next((row for row in list_web_projects() if row["project_name"] == name), None)
+    if item is None:
+        raise AppError(404, "Web 工程不存在")
+    return ok(
+        read_agent_doc(
+            name,
+            str(item.get("branch") or ""),
+            str(item.get("git_url") or ""),
+        )
+    )
 
 
 @admin_router.post("/webapps/{name}/restart", response_model=Result)
@@ -252,6 +313,20 @@ def admin_create_user(payload: UserCreate, request: Request) -> Result:
     return ok(create_user(payload.username, payload.password, payload.role))
 
 
+@admin_router.get("/users/{user_id}/mcp-projects", response_model=Result)
+def user_mcp_projects(user_id: int, request: Request) -> Result:
+    """管理员查看用户的 Web 工程授权。"""
+    require_admin(request)
+    return ok(project_grants(user_id))
+
+
+@admin_router.put("/users/{user_id}/mcp-projects", response_model=Result)
+def save_user_mcp_projects(user_id: int, project_ids: list[int], request: Request) -> Result:
+    """管理员替换用户的 MCP 项目授权。"""
+    require_admin(request)
+    return ok(project_grants(user_id, set(project_ids)))
+
+
 @admin_router.post("/users/{user_id}/password", response_model=Result)
 def admin_change_password(user_id: int, payload: PasswordUpdate, request: Request) -> Result:
     """重置管理员口令。"""
@@ -276,12 +351,28 @@ def _mcp_endpoint() -> str:
     return f"{origin}/mcp"
 
 
+async def _platform_tools() -> list[dict]:
+    """补齐平台工具的完整说明、参数和返回字段。"""
+    registered = {tool.name: tool for tool in await MCPServer.list_tools(mcp_server)}
+    rows = []
+    for item in _MCP_TOOLS:
+        tool = registered.get(item["name"])
+        rows.append({
+            **item,
+            "description": (tool.description if tool and tool.description else item["title"]).strip(),
+            "parameters": schema_fields(tool.input_schema if tool else None),
+            "outputs": schema_fields(tool.output_schema if tool else None),
+        })
+    return rows
+
+
 @admin_router.get("/mcp", response_model=Result)
-def admin_mcp(request: Request) -> Result:
+async def admin_mcp(request: Request) -> Result:
     """返回 MCP 接入信息。管理员看全部用户，普通用户只看自己。不回传令牌明文。"""
     viewer = require_login(request)
     settings = get_settings()
     is_admin = viewer["role"] == ROLE_ADMIN
+    projects, proxy_tools = visible_catalog(viewer)
     return ok(
         {
             "endpoint": _mcp_endpoint(),
@@ -290,7 +381,8 @@ def admin_mcp(request: Request) -> Result:
             "github_org": settings.github_org if is_admin else "",
             "json_write_path": "/mcp/json",
             "json_write_auth": False,
-            "tools": _MCP_TOOLS,
+            "tools": [*await _platform_tools(), *proxy_tools],
+            "mcp_projects": projects,
             "users": list_user_tokens() if is_admin else list_user_tokens(viewer["username"]),
             "can_manage_tokens": is_admin,
             "log_scope": "all" if is_admin else "self",

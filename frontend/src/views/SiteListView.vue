@@ -11,61 +11,72 @@
     <iframe class="frame" :src="viewerSrc" :title="viewerTitle || '服务页面'"></iframe>
   </div>
   <div v-else class="shell">
-    <aside class="rail">
+    <header class="rail">
       <div class="brand">
-        <svg class="mark" viewBox="0 0 36 36" aria-hidden="true">
-          <rect x="5" y="7" width="26" height="22" stroke="currentColor" stroke-width="1.5" />
-          <path d="M18 7v22" stroke="currentColor" stroke-width="1.5" />
-        </svg>
-        <div>
-          <strong>服务站点</strong>
-          <span>服务门户</span>
-        </div>
+        <PortalMark />
+        <strong>服务站点</strong>
       </div>
-      <nav v-if="sites.length" class="nav" aria-label="服务">
-        <a v-for="site in sites" :key="site.id" :href="'#site-' + site.id">
-          <span>{{ present(site).title }}</span>
-          <em>{{ site.entries.length }}</em>
-        </a>
-      </nav>
       <div class="rail-foot">
         <a v-if="me && me.role !== 'admin'" class="admin-link" href="/admin/mcp">MCP 管理</a>
         <a v-if="me && me.role === 'admin'" class="admin-link" href="/admin">管理后台</a>
+        <span v-if="me" class="account">{{ me.username }}</span>
         <button v-if="me" type="button" class="logout" @click="onLogout">退出登录</button>
       </div>
-    </aside>
+    </header>
 
     <main class="canvas">
       <header class="intro">
         <h1>服务目录</h1>
-        <p v-if="loaded && !errorText" class="lead">{{ sites.length }} 个已发布服务</p>
+        <a-input v-model:value="keyword" class="search" size="large" allow-clear
+          aria-label="搜索服务" placeholder="搜索服务名称、说明或入口">
+          <template #prefix>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          </template>
+        </a-input>
       </header>
 
-      <p v-if="errorText" class="state error">{{ errorText }}</p>
+      <div class="filters">
+        <nav class="nav" aria-label="服务类型">
+          <button v-for="tab in tabs" :key="tab.key" type="button" :aria-pressed="kind === tab.key"
+            @click="kind = tab.key">{{ tab.label }} <em>{{ tab.count }}</em></button>
+        </nav>
+        <select v-model="sort" aria-label="服务排序">
+          <option value="default">默认排序</option>
+          <option value="latest">最近发布</option>
+          <option value="name">名称排序</option>
+        </select>
+      </div>
+      <p v-if="errorText" class="state error" role="alert">{{ errorText }}</p>
+      <p v-else-if="!loaded" class="state" role="status">正在加载服务…</p>
       <p v-else-if="loaded && sites.length === 0" class="state">还没有发布的服务</p>
-      <p v-if="copyError" class="state error">{{ copyError }}</p>
+      <p v-else-if="!visibleSites.length" class="state" role="status">
+        没有匹配的服务 <a-button type="link" @click="keyword = ''; kind = 'all'">清除筛选</a-button>
+      </p>
 
-      <section v-for="site in sites" :id="'site-' + site.id" :key="site.id" class="project">
+      <section v-for="site in visibleSites" :id="'site-' + site.id" :key="site.id" class="project" :class="{ web: site.kind === 'web' }">
         <header class="project-head">
-          <div>
-            <p v-if="catalog(site)" class="code">{{ catalog(site) }}</p>
-            <div class="title-row">
-              <h2>{{ present(site).title }}</h2>
-              <p class="count">{{ site.entries.length }} 个入口</p>
-            </div>
-            <p v-if="present(site).subtitle" class="subtitle">{{ present(site).subtitle }}</p>
-            <p v-if="publishedText(site)" class="published">{{ publishedText(site) }}</p>
-          </div>
+          <svg class="service-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path v-if="site.kind === 'web'" d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/>
+            <g v-else><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h.1M9 6.5h.1M7 13h10M7 16h6"/></g>
+          </svg>
+          <span class="code">{{ site.kind === 'web' ? 'Web 工程' : '静态站点' }}</span>
+          <span v-if="site.status && site.status !== 'running'" class="error">未就绪</span>
+          <span class="count">{{ site.entries.length }} 个入口</span>
         </header>
+        <h2>{{ present(site).title }}</h2>
+        <p v-if="catalog(site)" class="slug">{{ catalog(site) }}</p>
+        <p v-if="present(site).subtitle" class="subtitle">{{ present(site).subtitle }}</p>
+        <p class="published">{{ publishedText(site) }}</p>
 
         <ol class="directory">
           <li v-for="(entry, index) in site.entries" :key="entry.url">
-            <span class="index">{{ pad(index) }}</span>
+            <span class="index">{{ site.entries.length > 1 ? pad(index) : '→' }}</span>
             <a class="meta" :href="entry.url" @click="openEntry($event, site, entry)">
               <span class="entry-name">{{ entryLabel(entry, site.entries) }}</span>
               <span class="path" :title="entry.url">{{ entryPath(entry.url) }}</span>
             </a>
-            <button type="button" class="copy" @click="openShare(entry.url)">
+            <button type="button" class="copy" :aria-label="`分享 ${site.name} ${entry.name}`" @click="openShare(entry.url)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10.5 6-4m-6 7 6 4"/></svg>
               {{ copiedKey === entry.url ? '已分享' : '分享' }}
             </button>
           </li>
@@ -95,7 +106,8 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import PortalMark from '../PortalMark.vue'
 import { useRouter } from 'vue-router'
 import { fetchMe, fetchSites, issueAccess, logout } from '../api'
 import { isMobileClient, servicePath } from '../open'
@@ -105,7 +117,35 @@ const me = ref(null)
 const sites = ref([])
 const loaded = ref(false)
 const errorText = ref('')
-const copyError = ref('')
+const keyword = ref('')
+const kind = ref('all')
+const sort = ref('default')
+const matches = computed(() => {
+  const term = keyword.value.trim().toLowerCase()
+  return sites.value.filter(site => !term || [
+    site.name, site.description, site.runtime,
+    ...site.entries.flatMap(entry => [entryLabel(entry, site.entries), entryPath(entry.url)]),
+  ].some(value => value?.toLowerCase().includes(term)))
+})
+const tabs = computed(() => {
+  const total = matches.value.length
+  const web = matches.value.filter(site => site.kind === 'web').length
+  return [
+    { key: 'all', label: '全部', count: total },
+    { key: 'static', label: '静态站点', count: total - web },
+    { key: 'web', label: 'Web 工程', count: web },
+  ]
+})
+const visibleSites = computed(() => {
+  const rows = matches.value.filter(site =>
+    kind.value === 'all' || (site.kind === 'web' ? 'web' : 'static') === kind.value)
+  if (sort.value === 'latest') {
+    rows.sort((a, b) => (Date.parse(b.published_at) || 0) - (Date.parse(a.published_at) || 0))
+  } else if (sort.value === 'name') {
+    rows.sort((a, b) => present(a).title.localeCompare(present(b).title, 'zh-CN'))
+  }
+  return rows
+})
 const copiedKey = ref('')
 const shareOpen = ref(false)
 const shareSubmitting = ref(false)
@@ -160,7 +200,6 @@ function catalog(site) {
   if (site.runtime === 'node') parts.push('Node')
   if (site.runtime === 'go') parts.push('Go')
   if (site.runtime === 'python') parts.push('Python')
-  if (site.status && site.status !== 'running') parts.push('未就绪')
   if (present(site).code) parts.push(present(site).code)
   return parts.join(' · ')
 }
@@ -234,7 +273,6 @@ function openShare(url) {
   shareUrl.value = ''
   shareMessage.value = ''
   shareCopied.value = false
-  copyError.value = ''
   shareOpen.value = true
 }
 
@@ -353,177 +391,162 @@ onUnmounted(() => {
 .shell {
   min-height: 100vh;
   min-height: 100dvh;
-  display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  background: #f4f7fc;
+  color: #162644;
+  font-size: 14px;
 }
 
 .rail {
-  position: sticky;
-  top: 0;
   display: flex;
-  flex-direction: column;
-  gap: 28px;
-  box-sizing: border-box;
-  height: 100vh;
-  height: 100dvh;
-  padding: 28px 20px;
-  background: #12181f;
-  color: #f3eee6;
+  align-items: center;
+  justify-content: space-between;
+  padding: 15px max(5vw, (100vw - 1240px) / 2);
+  background: white;
+  border-bottom: 1px solid #dfe6f1;
 }
 
-.brand {
+.brand, .rail-foot, .filters, .project-head, .copy, .intro {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 8px;
-}
-
-.mark {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  color: #c6a36a;
-}
-
-.brand strong,
-.brand span {
-  display: block;
 }
 
 .brand strong {
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 18px;
   letter-spacing: 0.04em;
-  line-height: 1.3;
 }
 
-.brand span {
-  margin-top: 2px;
-  color: rgba(243, 238, 230, 0.62);
-  font-size: 12px;
-  letter-spacing: 0.16em;
+.account {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-left: 1px solid #dde3ee;
+  padding-left: 20px;
+  margin-left: 8px;
 }
 
-.nav {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: auto;
-}
-
-.nav a {
-  display: flex;
-  align-items: center;
+.nav { display: flex; gap: 28px; }
+.filters {
   justify-content: space-between;
-  gap: 12px;
-  padding: 11px 8px;
-  border-top: 1px solid rgba(243, 238, 230, 0.08);
-  color: rgba(243, 238, 230, 0.78);
-  font-size: 13px;
-  line-height: 1.4;
+  border-bottom: 1px solid #dae2ee;
+  margin-bottom: 22px;
+}
+
+.nav button, select, .logout, .admin-link, .copy {
+  border: 0;
+  padding: 8px 0;
+  font: inherit;
+  background: transparent;
+  color: #52627c;
+  cursor: pointer;
   text-decoration: none;
 }
 
-.nav a:hover {
-  color: #f3eee6;
+.nav button {
+  padding: 15px 0;
+  border-bottom: 3px solid transparent;
+  margin-bottom: -1px;
+  font-weight: 600;
 }
 
-.nav span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.nav [aria-pressed="true"] {
+  color: #2459da;
+  border-color: currentColor;
 }
 
 .nav em {
-  flex: none;
-  color: #c6a36a;
+  background: #e6ebf4;
+  padding: 2px 7px;
+  border-radius: 10px;
   font-style: normal;
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
-.rail-foot {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.nav [aria-pressed="true"] em { background: #dce7ff; }
+.admin-link { color: #2459da; font-weight: 600; }
+.search { width: min(360px, 100%); border-radius: 10px; font-size: 14px; }
+.search svg, .copy svg, .service-icon {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-
-.admin-link,
-.logout {
-  padding: 11px 8px;
-  border: 0;
-  background: transparent;
-  color: #c6a36a;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-}
-
+.search svg { color: #61728e; margin-right: 6px; }
 .canvas {
-  box-sizing: border-box;
-  width: min(920px, 100%);
-  padding: 36px 48px 72px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  width: min(1240px, 90%);
+  margin: 0 auto;
+  padding: 38px 0 72px;
+}
+
+@media (min-width: 800px) {
+  .canvas {
+    grid-template-columns: repeat(auto-fill, minmax(346px, 1fr));
+    /* 标题和筛选栏按内容定高，仅卡片行共享高度。 */
+    grid-template-rows: auto auto;
+    grid-auto-rows: 1fr;
+  }
+
+  .canvas:has(> .state) { grid-template-rows: auto auto auto; }
+  .project { display: flex; flex-direction: column; }
+  .project .published { margin-top: auto; padding-top: 16px; }
+}
+
+.intro, .filters, .state {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
 }
 
 .intro {
-  display: flex;
-  align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
 }
 
 h1 {
   margin: 0;
-  color: #17202a;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  line-height: 1.3;
-}
-
-.lead {
-  margin: 0;
-  color: #8d867c;
-  font-size: 13px;
+  font-size: 28px;
+  font-weight: 700;
 }
 
 .project {
-  scroll-margin-top: 24px;
-  background: #fffdfb;
-  border: 1px solid #e5ddd2;
-  border-radius: 2px;
-  padding: 22px 28px 8px;
+  --accent: #2459da;
+  --tint: #eaf1ff;
+  background: white;
+  border: 1px solid #dfe6f1;
+  border-radius: 16px;
+  padding: 20px 22px 6px;
+  box-shadow: 0 4px 14px #20396006;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  transition: box-shadow .2s, border-color .2s;
 }
 
-.project + .project {
-  margin-top: 16px;
+.project.web { --accent: #08796e; --tint: #dcf7f2; }
+.project:hover, .project:focus-within {
+  border-color: #b6c9ed;
+  box-shadow: 0 8px 24px #20396010;
 }
 
-.code {
-  margin: 0;
-  color: #8a6232;
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+.service-icon {
+  box-sizing: content-box;
+  width: 22px;
+  height: 22px;
+  padding: 9px;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--tint);
 }
 
-.title-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 4px;
-}
+.code { color: var(--accent); font-size: 13px; font-weight: 600; }
+.slug { margin: 5px 0 0; color: #5d708e; font: 13px/1.5 Consolas, monospace; }
 
-.project-head h2 {
-  margin: 0;
-  font-size: 24px;
+.project h2 {
+  margin: 16px 0 0;
+  font-size: 19px;
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.35;
@@ -531,25 +554,21 @@ h1 {
 
 .count {
   flex: none;
-  margin: 0;
-  color: #8d867c;
+  margin-left: auto;
+  color: #63738c;
   font-size: 12px;
 }
 
 .subtitle {
-  display: -webkit-box;
   margin: 8px 0 0;
-  overflow: hidden;
-  color: #5e584f;
+  color: #52627c;
   font-size: 14px;
   line-height: 1.6;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
 }
 
 .published {
-  margin: 8px 0 0;
-  color: #8d867c;
+  margin: 16px 0 0;
+  color: #697991;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -562,21 +581,21 @@ h1 {
 
 .directory li {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
-  gap: 8px 12px;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 8px;
   align-items: center;
   margin: 0 -8px;
   padding: 14px 8px;
-  border-top: 1px solid #eee7de;
+  border-top: 1px solid #e8edf5;
 }
 
 .directory li:hover {
-  background: #faf6f0;
+  background: #f7faff;
 }
 
 .index {
-  color: #c6a36a;
-  font-size: 13px;
+  color: var(--accent);
+  font-size: 15px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.08em;
 }
@@ -599,7 +618,7 @@ h1 {
   display: block;
   margin-top: 2px;
   overflow: hidden;
-  color: #8a847b;
+  color: #63738c;
   font-family: Consolas, "Cascadia Mono", "Sarasa Mono SC", monospace;
   font-size: 12px;
   line-height: 1.4;
@@ -608,14 +627,8 @@ h1 {
 }
 
 .copy {
-  border: 0;
-  padding: 8px 0;
-  background: transparent;
-  color: #6f695f;
-  font: inherit;
+  gap: 5px;
   font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
 }
 
 .share-lead {
@@ -671,9 +684,9 @@ h1 {
   margin-top: 20px;
 }
 
-.directory li:hover .entry-name,
+.directory li:hover .entry-name, .logout:hover, .nav button:hover,
 .copy:hover {
-  color: #8a6232;
+  color: #2459da;
 }
 
 a:focus-visible,
@@ -692,56 +705,18 @@ button:focus-visible {
   color: #9f2d2d;
 }
 
-@media (max-width: 860px) {
-  .shell {
-    grid-template-columns: 1fr;
-  }
-
-  .rail {
-    position: sticky;
-    z-index: 2;
-    gap: 14px;
-    height: auto;
-    padding: calc(14px + env(safe-area-inset-top)) 16px 12px;
-  }
-
-  .nav {
-    flex-direction: row;
-    overflow-x: auto;
-    border-top: 1px solid rgba(243, 238, 230, 0.08);
-  }
-
-  .nav a {
-    flex: none;
-    max-width: 180px;
-    border-top: 0;
-    border-right: 1px solid rgba(243, 238, 230, 0.08);
-  }
-
-  .canvas {
-    width: 100%;
-    padding: 20px 16px calc(28px + env(safe-area-inset-bottom));
-  }
-
-  .project {
-    scroll-margin-top: 132px;
-    padding: 18px 16px 8px;
-  }
-
-  .project-head h2 {
-    font-size: 20px;
-  }
-
-  .directory li {
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-    padding: 12px 4px;
-  }
-
-  .copy {
-    min-height: 32px;
-    padding: 0;
-    line-height: 32px;
-  }
+@media (max-width: 640px) {
+  .account { display: none; }
+  .brand, .rail-foot { gap: 8px; }
+  .brand strong { font-size: 16px; }
+  .intro { flex-direction: column; align-items: stretch; }
+  .search { width: 100%; }
+  .filters { flex-wrap: wrap; font-size: 13px; gap: 6px; }
+  .nav { gap: 12px; }
+  .nav em { padding: 2px 4px; }
+  .canvas { padding-top: 20px; }
+  .project { padding: 16px 16px 4px; }
+  h1 { font-size: 24px; }
 
   .share-ttl {
     grid-template-columns: repeat(3, minmax(0, 1fr));

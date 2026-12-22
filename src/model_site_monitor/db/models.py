@@ -23,6 +23,7 @@ class AdminUser(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="admin", comment="角色：admin=管理员 user=普通用户")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="创建时间")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="最近登录时间")
+    mcp_grants: Mapped[list["McpProjectGrant"]] = relationship(cascade="all, delete-orphan")
 
 
 class WebApp(Base):
@@ -41,7 +42,18 @@ class WebApp(Base):
     description: Mapped[str] = mapped_column(String(200), nullable=False, default="", comment="项目描述")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="stopped", comment="状态：running=运行中 failed=启动失败 stopped=已停止")
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, comment="是否开放访问：0=已停止 1=开放")
+    agent_md: Mapped[str] = mapped_column(String(16), nullable=False, default="", comment="AGENT.md 状态：present=已有 missing=缺失 no_repo=无仓库 unknown=未核对")
+    agent_md_branch: Mapped[str] = mapped_column(String(255), nullable=False, default="", comment="核对 AGENT.md 时使用的分支")
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, comment="最近部署时间")
+    mcp_grants: Mapped[list["McpProjectGrant"]] = relationship(cascade="all, delete-orphan")
+
+
+class McpProjectGrant(Base):
+    """普通用户的项目代理权限，删除账号或工程时同步清理。"""
+
+    __tablename__ = "mcp_project_grant"
+    user_id: Mapped[int] = mapped_column(ForeignKey("admin_user.id"), primary_key=True, comment="用户")
+    app_id: Mapped[int] = mapped_column(ForeignKey("web_app.id"), primary_key=True, comment="Web 工程")
 
 
 class Site(Base):
@@ -59,6 +71,8 @@ class Site(Base):
     model_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, comment="模型文件数")
     total_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, comment="文件总字节数")
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, comment="是否开放访问：0=已停止 1=开放")
+    agent_md: Mapped[str] = mapped_column(String(16), nullable=False, default="", comment="AGENT.md 状态：present=已有 missing=缺失 no_repo=无仓库 unknown=未核对")
+    agent_md_branch: Mapped[str] = mapped_column(String(255), nullable=False, default="", comment="核对 AGENT.md 时使用的分支")
     scanned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="最近扫描时间")
 
     assets: Mapped[list["ModelAsset"]] = relationship(

@@ -48,6 +48,21 @@ def _ensure_site_enabled(engine) -> None:
             connection.execute(text("ALTER TABLE site ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"))
 
 
+def _ensure_agent_md(engine) -> None:
+    """已有站点表和 Web 工程表补上 AGENT.md 状态字段。"""
+    with engine.begin() as connection:
+        tables = {row[0] for row in connection.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).fetchall()}
+        for table in ("site", "web_app"):
+            if table not in tables:
+                continue
+            columns = connection.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            names = {row[1] for row in columns}
+            if "agent_md" not in names:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN agent_md VARCHAR(16) NOT NULL DEFAULT ''"))
+            if "agent_md_branch" not in names:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN agent_md_branch VARCHAR(255) NOT NULL DEFAULT ''"))
+
+
 def _ensure_web_enabled(engine) -> None:
     """已有 Web 工程表补上是否开放字段。旧工程默认开放。"""
     with engine.begin() as connection:
@@ -80,6 +95,7 @@ def init_db() -> None:
     _ensure_mcp_token_locked(_engine)
     _ensure_site_enabled(_engine)
     _ensure_web_enabled(_engine)
+    _ensure_agent_md(_engine)
     _session_factory = sessionmaker(bind=_engine, expire_on_commit=False)
 
 

@@ -62,12 +62,20 @@ export function fetchAdminSites() {
   return http.get('/admin/sites')
 }
 
+export function fetchSiteAgentDoc(siteId) {
+  return http.get(`/admin/sites/${siteId}/agent-doc`)
+}
+
 export function fetchAdminAssets(siteId, params) {
   return http.get(`/admin/sites/${siteId}/assets`, { params })
 }
 
 export function fetchWebapps() {
   return http.get('/admin/webapps')
+}
+
+export function fetchWebAgentDoc(name) {
+  return http.get(`/admin/webapps/${name}/agent-doc`)
 }
 
 export function restartWebapp(name) {
@@ -100,6 +108,14 @@ export function deleteWebapp(name) {
 
 export function fetchUsers() {
   return http.get('/admin/users')
+}
+
+export function fetchMcpProjects(userId) {
+  return http.get(`/admin/users/${userId}/mcp-projects`)
+}
+
+export function saveMcpProjects(userId, ids) {
+  return http.put(`/admin/users/${userId}/mcp-projects`, ids)
 }
 
 export function createUser(username, password, role) {

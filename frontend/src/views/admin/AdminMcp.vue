@@ -1,14 +1,14 @@
 <template>
   <section>
     <div class="page-head">
-      <a-typography-title :level="4">MCP 管理</a-typography-title>
+      <p>管理访问令牌、查看可用工具和调用记录。</p>
       <a-button type="primary" @click="openConfig()">MCP 配置</a-button>
     </div>
     <a-alert v-if="errorText" class="block" type="error" :message="errorText" show-icon />
 
     <a-tabs v-model:activeKey="pageTab" @change="onPageTabChange">
       <a-tab-pane key="manage" tab="接入管理">
-        <a-card class="block">
+        <a-card class="block" title="接入信息">
           <a-descriptions v-if="info" :column="1" size="small">
             <a-descriptions-item label="接入地址">{{ info.endpoint }}</a-descriptions-item>
             <a-descriptions-item label="访问令牌">按用户签发</a-descriptions-item>
@@ -55,16 +55,26 @@
             </template>
           </a-table>
         </a-card>
+      </a-tab-pane>
 
-        <a-card title="工具清单">
-          <a-table
-            v-if="info"
-            row-key="name"
-            :columns="toolColumns"
-            :data-source="info.tools"
-            :pagination="false"
-          />
-        </a-card>
+      <a-tab-pane key="tools" tab="工具清单">
+        <a-typography-paragraph type="secondary">
+          平台工具可直接调用。代理工具来自已接入的 Web 工程，调用名以 web__ 或 webx__ 开头。
+        </a-typography-paragraph>
+        <a-table
+          v-if="info"
+          row-key="name"
+          :columns="toolColumns"
+          :data-source="info.tools"
+          :pagination="false"
+          :locale="{ emptyText: '还没有可用工具' }"
+        >
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'action'">
+              <a-button type="link" @click="openTool(record)">详情</a-button>
+            </template>
+          </template>
+        </a-table>
       </a-tab-pane>
 
       <a-tab-pane key="logs" tab="调用记录">
@@ -102,6 +112,49 @@
     </a-tabs>
 
     <a-modal
+      v-model:open="toolOpen"
+      :title="toolDetail ? toolDetail.name : '工具详情'"
+      :footer="null"
+      width="760px"
+    >
+      <a-descriptions v-if="toolDetail" :column="1" size="small" class="tool-detail">
+        <a-descriptions-item label="来源">{{ toolDetail.source || '平台' }}</a-descriptions-item>
+        <a-descriptions-item v-if="toolDetail.original_name" label="原始工具">{{ toolDetail.original_name }}</a-descriptions-item>
+        <a-descriptions-item label="说明">
+          <pre class="tool-desc">{{ toolDetail.description || toolDetail.title }}</pre>
+        </a-descriptions-item>
+      </a-descriptions>
+      <h4>参数</h4>
+      <a-table
+        v-if="toolDetail"
+        row-key="name"
+        size="small"
+        :columns="fieldColumns"
+        :data-source="toolDetail.parameters || []"
+        :pagination="false"
+        :locale="{ emptyText: '这个工具没有参数' }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'required'">{{ record.required ? '是' : '否' }}</template>
+          <template v-else-if="column.key === 'description'">{{ record.description || '-' }}</template>
+        </template>
+      </a-table>
+      <h4>返回字段</h4>
+      <a-table
+        v-if="toolDetail"
+        row-key="name"
+        size="small"
+        :columns="outputColumns"
+        :data-source="toolDetail.outputs || []"
+        :pagination="false"
+        :locale="{ emptyText: '未声明固定返回字段' }"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'description'">{{ record.description || '-' }}</template>
+        </template>
+      </a-table>
+    </a-modal>
+    <a-modal
       v-model:open="configOpen"
       title="MCP 配置"
       :footer="null"
@@ -137,6 +190,8 @@ const isAdmin = ref(false)
 const pageTab = ref('manage')
 const logUser = ref('')
 const logs = reactive({ total: 0, page: 1, page_size: 20, records: [] })
+const toolOpen = ref(false)
+const toolDetail = ref(null)
 const configOpen = ref(false)
 const configEndpoint = ref('')
 const configToken = ref('')
@@ -171,8 +226,21 @@ const tokenColumns = computed(() => {
   return columns
 })
 const toolColumns = [
-  { title: '工具', dataIndex: 'name', key: 'name' },
+  { title: '工具', dataIndex: 'name', key: 'name', width: 320 },
+  { title: '来源', dataIndex: 'source', key: 'source', width: 160 },
   { title: '说明', dataIndex: 'title', key: 'title' },
+  { title: '操作', key: 'action', width: 88 },
+]
+const fieldColumns = [
+  { title: '参数', dataIndex: 'name', key: 'name', width: 160 },
+  { title: '类型', dataIndex: 'type', key: 'type', width: 120 },
+  { title: '必填', key: 'required', width: 72 },
+  { title: '说明', key: 'description' },
+]
+const outputColumns = [
+  { title: '字段', dataIndex: 'name', key: 'name', width: 160 },
+  { title: '类型', dataIndex: 'type', key: 'type', width: 120 },
+  { title: '说明', key: 'description' },
 ]
 const logColumns = computed(() => {
   const columns = [{ title: '时间', key: 'created_at', width: 180 }]
@@ -300,15 +368,23 @@ async function onLogTableChange(pager) {
 }
 
 async function onPageTabChange(key) {
-  if (key !== 'logs') {
-    return
-  }
   errorText.value = ''
   try {
-    await loadLogs()
+    if (key === 'logs') {
+      await loadLogs()
+      return
+    }
+    if (key === 'tools') {
+      await loadInfo()
+    }
   } catch (error) {
     errorText.value = error.message
   }
+}
+
+function openTool(record) {
+  toolDetail.value = record
+  toolOpen.value = true
 }
 
 async function openConfig(preset) {
@@ -401,8 +477,9 @@ onMounted(async () => {
   margin-bottom: 16px;
 }
 
-.page-head :deep(h4) {
+.page-head p {
   margin: 0;
+  color: var(--muted);
 }
 
 .block {
@@ -421,5 +498,20 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.tool-detail {
+  margin-bottom: 8px;
+}
+
+.tool-desc {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+h4 {
+  margin: 16px 0 8px;
+  font-size: 14px;
 }
 </style>

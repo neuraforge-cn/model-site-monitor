@@ -17,6 +17,8 @@ from model_site_monitor.api.web_proxy import router as web_proxy_router
 from model_site_monitor.api.routes import api_router, router
 from model_site_monitor.api.schemas import Result
 from model_site_monitor.config.settings import get_settings
+from model_site_monitor.core.agent_status import bootstrap_agent_docs
+from model_site_monitor.core.mcp_proxy import discovery_loop
 from model_site_monitor.core.mcp_token import bind_legacy_admin_token
 from model_site_monitor.core.service import AppError, ensure_admin, run_scan
 from model_site_monitor.db.session import init_db
@@ -39,14 +41,21 @@ async def lifespan(app: FastAPI):
         await asyncio.to_thread(run_scan, settings)
     except Exception as exc:
         logger.exception("启动扫描失败 error={}", exc)
+    try:
+        await asyncio.to_thread(bootstrap_agent_docs)
+    except Exception as exc:
+        logger.exception("补记 AGENT.md 状态失败 error={}", exc)
     # 挂载的 MCP 子应用不会自己启动会话管理器
     async with mcp_server.session_manager.run():
         stop = asyncio.Event()
         task = asyncio.create_task(_scan_loop(stop))
+        discovery = asyncio.create_task(discovery_loop(stop))
         try:
             yield
         finally:
             stop.set()
+            discovery.cancel()
+            await asyncio.gather(discovery, return_exceptions=True)
             await task
 
 

@@ -17,7 +17,9 @@ from sqlalchemy import select
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import DeployResult, _extract_zip, _safe_name
 from model_site_monitor.core.description import _from_text, detect_directory_description
+from model_site_monitor.core.agent_status import refresh_agent_doc_after_publish
 from model_site_monitor.core.github_publish import (
+    MARKER_NAME,
     ensure_git_args_when_known,
     publish_mcp_project,
     read_publish_git,
@@ -27,6 +29,12 @@ from model_site_monitor.db.models import WebApp
 from model_site_monitor.db.session import session_scope
 
 _deploy_lock = threading.Lock()
+_PACKAGED_RUNTIMES = {"node", "go", "java"}
+
+
+def skips_github_push(runtime: str) -> bool:
+    """Node、Go、Java 等需要先打包的工程，发布时不向 GitHub 推送。"""
+    return (runtime or "").strip().lower() in _PACKAGED_RUNTIMES
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _HEALTH_PATTERN = re.compile(r"/[A-Za-z0-9._/-]{0,200}")
 _FORBIDDEN_DIRS = {"node_modules", ".venv", "venv", "vendor"}
@@ -65,7 +73,6 @@ def deploy_web_archive(
         staging = root / f".staging-{name}"
         backup = root / f".backup-{name}"
         saved = read_publish_git(target) if target.is_dir() else {"git_url": "", "github_url": "", "branch": ""}
-        branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir()
@@ -73,6 +80,8 @@ def deploy_web_archive(
             _extract_zip(package_path, staging, settings.app_unpack_max_bytes)
             _reject_forbidden(staging)
             runtime, command, health = load_manifest(staging)
+            if not skips_github_push(runtime):
+                branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
             _prepare_files(runtime, command, staging, settings)
             summary = _choose_description(staging, description, note, _saved_description(name))
             port, action = _reserve(name, runtime, command, health, summary, target)
@@ -89,7 +98,14 @@ def deploy_web_archive(
                 _wait_health(port, health)
                 _publish_nginx()
                 _set_status(name, "running")
-                published = publish_mcp_project(target, name, action, summary, note, branch, git_url)
+                if skips_github_push(runtime):
+                    _keep_publish_marker(backup, target)
+                    published = read_publish_git(target)
+                    if not any(published.values()):
+                        published = saved
+                else:
+                    published = publish_mcp_project(target, name, action, summary, note, branch, git_url)
+                    refresh_agent_doc_after_publish(name, published["branch"], published["git_url"])
                 if backup.exists():
                     shutil.rmtree(backup)
             except Exception:
@@ -138,6 +154,8 @@ def list_web_projects() -> list[dict[str, object]]:
                     "port": app.port,
                     "id": _WEB_ID_BASE + app.id,
                     "updated_at": app.updated_at,
+                    "agent_md": app.agent_md,
+                    "agent_md_branch": app.agent_md_branch,
                     **read_publish_git(Path(app.root_path)),
                 }
             )
@@ -238,6 +256,14 @@ def web_public_url(name: str) -> str:
     base = get_settings().project_public_base.rstrip("/")
     origin = base[:-2] if base.endswith("/p") else base
     return f"{origin}/s/{name}/"
+
+
+def _keep_publish_marker(backup: Path, target: Path) -> None:
+    """打包类工程不推送 GitHub，但保留上次记下的仓库信息。"""
+    source = backup / MARKER_NAME
+    dest = target / MARKER_NAME
+    if source.is_file() and not dest.is_file():
+        shutil.copy2(source, dest)
 
 
 def load_manifest(staging: Path) -> tuple[str, list[str], str]:

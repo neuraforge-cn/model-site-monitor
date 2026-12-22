@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlparse
 
-from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import JSONResponse
@@ -14,6 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from model_site_monitor.config.settings import get_settings
 from model_site_monitor.core.deploy import deploy_static_archive, list_static_projects
+from model_site_monitor.core.agent_status import stored_agent_status
 from model_site_monitor.core.github_publish import (
     ensure_git_args_when_known,
     list_github_commits,
@@ -22,12 +22,14 @@ from model_site_monitor.core.github_publish import (
 )
 from model_site_monitor.core.json_file import read_project_json, update_project_json
 from model_site_monitor.core.mcp_context import current_mcp_user
+from model_site_monitor.core.mcp_proxy import PlatformMCPServer, visible_catalog
 from model_site_monitor.core.mcp_token import authenticate_mcp_token, parse_mcp_body, record_mcp_call
+from model_site_monitor.core.middleware import get_middleware_config
 from model_site_monitor.core.monitor_publish import publish_monitor_archive
 from model_site_monitor.core.service import AppError, list_sites
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
-mcp_server = MCPServer(
+mcp_server = PlatformMCPServer(
     "model-site-monitor",
     instructions=(
         "静态站点用上传静态项目。Node、Go 和 Python 的 Web 工程用上传 Web 工程，"
@@ -38,10 +40,11 @@ mcp_server = MCPServer(
         "没有说明时，从首页标题或简介自动补上描述。"
         "向 GitHub 提交代码时，提交说明写在 note 参数中；note 为空时才使用 description。"
         "note 必须使用中文描述本次变更，不能全是英文。"
-        "发布时根据实际情况传入 branch 和 git_url，这两个参数不是一律必填。"
+        "静态站点和 Python 工程发布时根据实际情况传入 branch 和 git_url，这两个参数不是一律必填。"
         "当前工程已有分支和 Git 地址时必须传入：branch 填当前分支，例如 feature/login、develop；"
         "git_url 填当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。"
         "新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。"
+        "Node、Go、Java 等需要先打包的 Web 工程发布时不向 GitHub 推送，也不要求传入 branch 和 git_url。"
         "可先列出静态项目，查看已发布工程是否已有 branch 和 git_url。"
         "先查看目标仓库是否已存在。没有仓库则新建，写入 MCP 标识文件，并推送到指定分支。"
         "已有仓库且目标分支或 main 上有 MCP 标识文件时，再提交并推送到指定分支。"
@@ -52,6 +55,9 @@ mcp_server = MCPServer(
         "覆盖写入项目 JSON 时，可向 /mcp/json 提交项目名、相对路径和 JSON 字符串，该接口不需要令牌。"
         "读取已发布项目的 JSON 时，使用读取项目 JSON 工具，只支持 JSON 文件。"
         "监测服务自身的改动用发布监测服务工具上传源码压缩包，只有管理员令牌可以调用。"
+        "查询中间件配置可获取 MySQL 和 Redis 的本机地址、远程地址和鉴权信息。"
+        "自动发现运行中 Web 工程的 Streamable HTTP MCP 工具，管理员可调用全部代理工具，普通用户仅可调用已授权项目的 web__ 或 webx__ 工具。"
+        "app.json 可用 mcp_path 指定本机路径，默认 /mcp，设为 false 可关闭接入。"
     ),
 )
 
@@ -137,12 +143,13 @@ def deploy_web_project(
 ) -> dict[str, object]:
     """上传一个 Node、Go 或 Python 的 Web 工程，并按目录名判断新增或更新。
 
-    请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
+    Python 工程请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
     当前工程已有分支和 Git 地址时必须传入。
     branch：当前分支，例如 feature/login、develop。
     git_url：当前仓库地址，支持 https://github.com/组织/仓库.git、SSH 地址，或 组织/仓库。
     新工程还没有这些信息时可以不传。不传时使用组织下与项目同名的仓库，并推送到 main。
     可先调用列出静态项目，查看该工程是否已有 branch 和 git_url。
+    Node、Go、Java 等需要先打包的工程发布时不向 GitHub 推送，不必传入 branch 和 git_url。
     向 GitHub 提交代码时，提交说明写在 note 参数中；note 为空时才使用 description。
     note 必须使用中文描述本次变更，不能全是英文。例如「更新登录页并修复验证码校验」。
     输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
@@ -304,9 +311,23 @@ def publish_monitor(
         package_path.unlink(missing_ok=True)
 
 
+@mcp_server.tool(title="查询中间件配置")
+def get_middleware_info() -> dict[str, object]:
+    """查询 MySQL 和 Redis 的连接配置。
+
+    输入：无。
+    输出：线上服务使用的本机地址、远程地址、用户名和密码。
+    异常：中间件口令未配置时抛出 ValueError。
+    """
+    try:
+        return get_middleware_config()
+    except AppError as exc:
+        raise ValueError(exc.message) from exc
+
+
 @mcp_server.tool(title="列出静态项目")
 def list_static_services() -> list[dict[str, object]]:
-    """列出已经部署的静态站点和 Web 工程。"""
+    """列出已经部署的静态站点和 Web 工程。按项目授权显示 MCP 接入状态和工具数量。"""
     sites = {site.name: site for site in list_sites()}
     rows: list[dict[str, object]] = list_static_projects()
     for item in rows:
@@ -316,7 +337,17 @@ def list_static_services() -> list[dict[str, object]]:
         item["runtime"] = ""
         item["status"] = "running" if enabled else "stopped"
         item["enabled"] = enabled
-    rows.extend(list_web_projects())
+        item.update(stored_agent_status(str(item["project_name"])))
+    web_rows = list_web_projects()
+    viewer = current_mcp_user.get() or {}
+    projects = {row["name"]: row for row in visible_catalog(viewer)[0]}
+    for item in web_rows:
+        if viewer.get("role") == "admin" or item["project_name"] in projects:
+            info = projects.get(item["project_name"], {})
+            item["mcp_status"] = info.get("status", "未参与检测")
+            item["mcp_tool_count"] = info.get("count", 0)
+        item.update(stored_agent_status(str(item["project_name"])))
+        rows.append(item)
     return rows
 
 

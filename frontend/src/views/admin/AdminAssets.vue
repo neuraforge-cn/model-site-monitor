@@ -1,8 +1,7 @@
 <template>
   <section>
-    <a-typography-title :level="4">文件监测</a-typography-title>
-    <a-card class="block">
-      <a-form layout="inline" class="filters" @finish="search">
+    <a-card class="block" title="筛选文件">
+      <a-form layout="inline" class="filters" :model="{ siteId, keyword, modelOnly }" @finish="search">
         <a-form-item>
           <a-select
             v-model:value="siteId"
@@ -18,12 +17,12 @@
           <a-checkbox v-model:checked="modelOnly">只看模型文件</a-checkbox>
         </a-form-item>
         <a-form-item>
-          <a-button type="primary" html-type="submit" @click="search">查询</a-button>
+          <a-button type="primary" html-type="submit" :loading="loading">查询</a-button>
         </a-form-item>
       </a-form>
     </a-card>
     <a-alert v-if="errorText" class="block" type="error" :message="errorText" show-icon />
-    <a-card>
+    <a-card title="站点文件">
       <a-table
         row-key="id"
         :columns="columns"
@@ -48,9 +47,11 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { fetchAdminAssets, fetchAdminSites } from '../../api'
 import { formatSize } from '../../format'
 
+const route = useRoute()
 const sites = ref([])
 const siteId = ref(undefined)
 const keyword = ref('')
@@ -81,7 +82,8 @@ function formatTime(value) {
 async function loadSites() {
   sites.value = await fetchAdminSites()
   if (!siteId.value && sites.value.length) {
-    siteId.value = String(sites.value[0].id)
+    const selected = sites.value.find(site => String(site.id) === route.query.site)
+    siteId.value = String((selected || sites.value[0]).id)
   }
 }
 
@@ -144,7 +146,4 @@ onMounted(async () => {
   row-gap: 12px;
 }
 
-h4 {
-  margin-bottom: 16px;
-}
 </style>
