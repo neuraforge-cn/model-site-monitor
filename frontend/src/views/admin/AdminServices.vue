@@ -279,7 +279,7 @@ const agentHelpSteps = [
   '接入监测站 MCP 后，先调用「列出静态项目」，确认项目名、git_url 和 branch。',
   '改代码前先「查询 GitHub 提交记录」，和本地提交号比对。工程已有分支和 Git 地址时，必须传入 branch 和 git_url。',
   '确认需要更新后，再「拉取 GitHub 项目」，按项目名、Git 地址和分支取回代码。',
-  '按用户需求修改代码并完成自测。静态站点保持可直接访问的页面；Web 工程保留 app.json。Node、Java、Go 打包后把 www-web 放在源码根目录下，再对源码根目录打包上传，且需已能启动。Python 可带 requirements.txt。',
+  '按用户需求修改代码并完成自测。静态站点保持可直接访问的页面；Web 工程保留 app.json。Node、Java、Go 打包后把 www-web 放在源码根目录下，再对源码根目录打包上传，且需已能启动。Java 上传可运行的 jar，服务器使用 Java 17。Python 可带 requirements.txt。',
   '静态站点用「上传静态项目」发布，Web 工程用「上传 Web 工程」发布。目录不存在是新增，已存在是更新并重启。发布完成后删除本次上传用的 zip 和 base64 文件。',
   '本次变更说明写在 note 中，必须使用中文，不能全是英文。description 可写服务说明。',
   '发布后打开监测站对应入口核对结果。静态站点走 /p/项目名/，Web 工程走 /s/项目名/。',

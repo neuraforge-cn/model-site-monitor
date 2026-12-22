@@ -163,7 +163,7 @@ def deploy_web_project(
     发布完成后删除本次上传用的 zip 和 base64 文件。
     Node 的 command 形如 ["node", "server.js"]，www-web 内已包含可运行文件。
     Go 的 command 形如 ["./app"]，www-web/app 必须是 Linux 可执行文件。
-    Java 的 command 形如 ["java", "-jar", "app.jar"]，www-web/app.jar 必须是可运行的 jar。
+    Java 的 command 形如 ["java", "-jar", "app.jar"]，www-web/app.jar 必须是可运行的 jar。服务器使用 Java 17，进程读取 PORT；Spring Boot 也可读取 SERVER_PORT。
     Python 的 command 形如 ["python", "app.py"] 或 ["python", "-m", "uvicorn", "app:app"]。
     Python 不要上传 .venv；服务器会创建虚拟环境，并在存在 requirements.txt 时安装依赖。
     进程监听环境变量 PORT，对外地址是 /s/项目名/。

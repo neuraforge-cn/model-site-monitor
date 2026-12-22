@@ -104,7 +104,7 @@ def deploy_web_archive(
                 _own(target, settings.app_user)
                 _write_unit(name, target, port, runtime, command, settings)
                 _control(name, "restart", required=True)
-                _wait_health(port, health)
+                _wait_health(port, health, runtime)
                 _publish_nginx()
                 _set_status(name, "running")
                 if skips_github_push(runtime):
@@ -210,10 +210,11 @@ def start_web_app(name: str) -> dict[str, object]:
             raise AppError(404, "项目目录不存在")
         port = app.port
         health = app.health_path
+        runtime = app.runtime
     _control(project, "enable", required=False)
     _control(project, "start", required=True)
     try:
-        _wait_health(port, health)
+        _wait_health(port, health, runtime)
     except AppError:
         _set_enabled(project, 1, "failed")
         raise
@@ -653,18 +654,22 @@ def _write_unit(name: str, directory: Path, port: int, runtime: str, command: li
     else:
         relative = command[0][2:] if command[0].startswith("./") else command[0]
         exec_start = " ".join([str(run_dir / relative), *command[1:]])
-    text = "\n".join(
+    lines = [
+        "[Unit]",
+        f"Description=Web app {name}",
+        "After=network.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"User={settings.app_user}",
+        f"Group={settings.app_user}",
+        f"WorkingDirectory={run_dir}",
+        f"Environment=PORT={port}",
+    ]
+    if runtime == "java":
+        lines.append(f"Environment=SERVER_PORT={port}")
+    lines.extend(
         [
-            "[Unit]",
-            f"Description=Web app {name}",
-            "After=network.target",
-            "",
-            "[Service]",
-            "Type=simple",
-            f"User={settings.app_user}",
-            f"Group={settings.app_user}",
-            f"WorkingDirectory={run_dir}",
-            f"Environment=PORT={port}",
             "Environment=HOST=127.0.0.1",
             f"Environment=BASE_PATH=/s/{name}",
             f"ExecStart={exec_start}",
@@ -678,6 +683,7 @@ def _write_unit(name: str, directory: Path, port: int, runtime: str, command: li
             "",
         ]
     )
+    text = "\n".join(lines)
     path = Path("/etc/systemd/system") / f"site-app-{name}.service"
     path.write_text(text, encoding="utf-8")
     _run(["systemctl", "daemon-reload"])
@@ -710,12 +716,13 @@ def _nginx_text(apps: list[tuple[str, int]]) -> str:
     return "# 由服务站点生成，勿手改\n# /s/ 由监测服务登录校验后转发到本机进程\n"
 
 
-def _wait_health(port: int, health: str) -> None:
-    """等待本机进程返回成功状态。"""
+def _wait_health(port: int, health: str, runtime: str = "") -> None:
+    """等待本机进程返回成功状态。Java 启动较慢，等待时间更长。"""
     url = f"http://127.0.0.1:{port}{health}"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     last = "进程没有在时限内就绪"
-    for _ in range(20):
+    rounds = 60 if runtime == "java" else 20
+    for _ in range(rounds):
         try:
             with opener.open(url, timeout=1) as response:
                 if response.status < 400:
@@ -786,15 +793,29 @@ def _node_binary(settings) -> str:
 
 
 def _java_binary(settings) -> str:
-    """找到 Java 可执行文件。"""
-    configured = settings.java_bin
-    candidate = Path(configured)
-    if candidate.is_file():
-        return str(candidate)
-    found = shutil.which(configured)
-    if not found:
-        raise AppError(500, "服务器未安装 Java")
-    return found
+    """找到 Java 可执行文件。配置路径找不到时，继续查常见安装位置。"""
+    candidates = [
+        settings.java_bin,
+        "java",
+        "/usr/bin/java",
+        "/usr/lib/jvm/java-17-openjdk/bin/java",
+        "/usr/lib/jvm/jre-17-openjdk/bin/java",
+    ]
+    seen: set[str] = set()
+    for item in candidates:
+        configured = (item or "").strip()
+        if not configured or configured in seen:
+            continue
+        seen.add(configured)
+        path = configured if Path(configured).is_file() else shutil.which(configured)
+        if path:
+            return path
+    jvm_root = Path("/usr/lib/jvm")
+    if jvm_root.is_dir():
+        for path in sorted(jvm_root.glob("*/bin/java")):
+            if path.is_file():
+                return str(path)
+    raise AppError(500, "服务器未安装 Java")
 
 
 def _python_binary(settings) -> str:
