@@ -107,6 +107,18 @@ def proxy_copy(project: str, tool: Tool) -> tuple[str, str]:
     return short[:40], detail[:2048]
 
 
+def _read_manifest(project_dir: Path) -> dict:
+    """读取工程 app.json。根目录没有时，再看 www-web。"""
+    for relative in ("app.json", "www-web/app.json"):
+        path = project_dir / relative
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("app.json 格式不正确")
+            return data
+    raise OSError("缺少 app.json")
+
+
 def _active_endpoints(*, viewer: dict | None = None, discovery: bool = False) -> dict[str, Endpoint]:
     """仅选择平台托管、已启用且在运行的工程；清单可指定本机路径或关闭发现。"""
     settings = get_settings()
@@ -122,7 +134,7 @@ def _active_endpoints(*, viewer: dict | None = None, discovery: bool = False) ->
             if not settings.app_port_start <= app.port <= settings.app_port_end:
                 continue
             try:
-                manifest = json.loads((Path(app.root_path) / "app.json").read_text(encoding="utf-8"))
+                manifest = _read_manifest(Path(app.root_path))
             except (OSError, ValueError):
                 continue
             if not isinstance(manifest, dict):

@@ -183,13 +183,23 @@ def _safe_name(project_name: str) -> str:
     return name
 
 
-def _extract_zip(package_path: Path, staging: Path, limit: int) -> None:
-    """解压 zip，并挡住目录穿越和超大包。"""
+def _extract_zip(
+    package_path: Path,
+    staging: Path,
+    limit: int,
+    keep_top_names: tuple[str, ...] = (),
+) -> None:
+    """解压 zip，并挡住目录穿越和超大包。
+
+    keep_top_names 中的顶层目录会保留，避免把 www-web 这一层剥掉。
+    """
     if not zipfile.is_zipfile(package_path):
         raise AppError(400, "请上传 zip 压缩包")
     with zipfile.ZipFile(package_path) as archive:
         names = [info.filename.replace("\\", "/") for info in archive.infolist() if not info.is_dir()]
         prefix = _single_top_dir(names)
+        if prefix.rstrip("/") in keep_top_names:
+            prefix = ""
         written = 0
         for info in archive.infolist():
             relative = info.filename.replace("\\", "/")

@@ -34,7 +34,7 @@ admin_router = APIRouter(prefix="/api/admin")
 
 _MCP_TOOLS = [
     {"name": "deploy_static_project", "title": "上传静态站点压缩包。目录不存在则新增，已存在则更新。", "source": "平台"},
-    {"name": "deploy_web_project", "title": "上传 Node、Go 或 Python 的 Web 工程。包内必须有 app.json。Python 工程按原规则推送 GitHub，Node 和 Go 不推送。", "source": "平台"},
+    {"name": "deploy_web_project", "title": "上传 Node、Go、Java 或 Python 的 Web 工程。包内必须有 app.json。Node、Java、Go 需把部署包放在 www-web 后再打包上传，且不推送 GitHub。Python 工程按原规则推送 GitHub。", "source": "平台"},
     {"name": "list_github_commit_log", "title": "查询已发布项目在 GitHub 上的提交记录。", "source": "平台"},
     {"name": "pull_github_archive", "title": "按项目名、仓库地址和分支拉取 GitHub 代码。", "source": "平台"},
     {"name": "write_published_json", "title": "覆盖写入已发布项目中的 JSON 文件，文件不存在时创建。", "source": "平台"},

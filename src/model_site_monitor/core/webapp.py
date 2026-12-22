@@ -1,4 +1,4 @@
-"""部署 Node、Go 和 Python 的 Web 工程，由监测服务登录后转发到本机进程。"""
+"""部署 Node、Go、Java 和 Python 的 Web 工程，由监测服务登录后转发到本机进程。"""
 
 import json
 import os
@@ -30,6 +30,8 @@ from model_site_monitor.db.session import session_scope
 
 _deploy_lock = threading.Lock()
 _PACKAGED_RUNTIMES = {"node", "go", "java"}
+_PACKAGE_DIR = "www-web"
+_ALLOWED_RUNTIMES = {"node", "go", "java", "python"}
 
 
 def skips_github_push(runtime: str) -> bool:
@@ -54,7 +56,7 @@ def deploy_web_archive(
     branch: str = "",
     git_url: str = "",
 ) -> DeployResult:
-    """按目录名部署 Node、Go 或 Python 工程。目录不存在为新增，已存在为更新。
+    """按目录名部署 Node、Go、Java 或 Python 工程。目录不存在为新增，已存在为更新。
 
     输入：项目目录名、zip 路径、显式描述、自然语言说明、分支、Git 地址。
     输出：新增或更新、对外入口、描述，以及本次使用的 Git 地址和分支。
@@ -77,9 +79,14 @@ def deploy_web_archive(
             shutil.rmtree(staging)
         staging.mkdir()
         try:
-            _extract_zip(package_path, staging, settings.app_unpack_max_bytes)
+            _extract_zip(
+                package_path,
+                staging,
+                settings.app_unpack_max_bytes,
+                keep_top_names=(_PACKAGE_DIR,),
+            )
             _reject_forbidden(staging)
-            runtime, command, health = load_manifest(staging)
+            runtime, command, health = load_manifest(staging, require_package_dir=True)
             if not skips_github_push(runtime):
                 branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
             _prepare_files(runtime, command, staging, settings)
@@ -129,7 +136,7 @@ def deploy_web_archive(
 
 
 def list_web_projects() -> list[dict[str, object]]:
-    """列出已经部署的 Node、Go 和 Python 工程。"""
+    """列出已经部署的 Node、Go、Java 和 Python 工程。"""
     settings = get_settings()
     rows: list[dict[str, object]] = []
     with session_scope() as session:
@@ -266,15 +273,13 @@ def _keep_publish_marker(backup: Path, target: Path) -> None:
         shutil.copy2(source, dest)
 
 
-def load_manifest(staging: Path) -> tuple[str, list[str], str]:
+def load_manifest(staging: Path, require_package_dir: bool = False) -> tuple[str, list[str], str]:
     """读取并校验 app.json。
 
     输出：运行类型、启动参数、健康检查路径。
     异常：文件缺失或字段不合法时抛出 AppError。
     """
-    path = staging / "app.json"
-    if not path.is_file():
-        raise AppError(400, "缺少 app.json")
+    path = _manifest_file(staging)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -282,8 +287,8 @@ def load_manifest(staging: Path) -> tuple[str, list[str], str]:
     if not isinstance(data, dict):
         raise AppError(400, "app.json 格式不正确")
     runtime = data.get("runtime")
-    if runtime not in {"node", "go", "python"}:
-        raise AppError(400, "runtime 只能是 node、go 或 python")
+    if runtime not in _ALLOWED_RUNTIMES:
+        raise AppError(400, "runtime 只能是 node、go、java 或 python")
     command = data.get("command")
     if not isinstance(command, list) or not 1 <= len(command) <= 16:
         raise AppError(400, "command 必须是启动参数数组")
@@ -295,8 +300,49 @@ def load_manifest(staging: Path) -> tuple[str, list[str], str]:
     health = data.get("health_path") or "/"
     if not isinstance(health, str) or _HEALTH_PATTERN.fullmatch(health) is None or ".." in health:
         raise AppError(400, "health_path 不合法")
-    _check_command(runtime, args, staging)
+    run_dir = _run_dir(staging, runtime, require_package_dir)
+    _check_command(runtime, args, run_dir)
+    _ensure_root_manifest(staging, path)
     return runtime, args, health
+
+
+def package_root(project_dir: Path, runtime: str) -> Path:
+    """打包类工程有 www-web 时，从该目录启动。"""
+    if skips_github_push(runtime):
+        nested = project_dir / _PACKAGE_DIR
+        if nested.is_dir():
+            return nested
+    return project_dir
+
+
+def _manifest_file(project_dir: Path) -> Path:
+    """定位 app.json。优先项目根目录，其次 www-web。"""
+    root = project_dir / "app.json"
+    if root.is_file():
+        return root
+    nested = project_dir / _PACKAGE_DIR / "app.json"
+    if nested.is_file():
+        return nested
+    raise AppError(400, "缺少 app.json")
+
+
+def _ensure_root_manifest(project_dir: Path, source: Path) -> None:
+    """app.json 只在 www-web 里时，复制一份到项目根目录。"""
+    dest = project_dir / "app.json"
+    if source.resolve() != dest.resolve() and not dest.is_file():
+        shutil.copy2(source, dest)
+
+
+def _run_dir(staging: Path, runtime: str, require_package_dir: bool) -> Path:
+    """返回启动文件所在目录。新上传的打包工程必须带 www-web。"""
+    if not skips_github_push(runtime):
+        return staging
+    package_dir = staging / _PACKAGE_DIR
+    if package_dir.is_dir():
+        return package_dir
+    if require_package_dir:
+        raise AppError(400, "Node、Java、Go 工程请将部署包放在 www-web 文件夹后再打包上传")
+    return staging
 
 
 def _web_name(project_name: str) -> str:
@@ -348,6 +394,25 @@ def _check_command(runtime: str, command: list[str], staging: Path) -> None:
             if not path.is_file() or path.suffix != ".py":
                 raise AppError(400, "找不到 Python 启动文件")
         return
+    if runtime == "java":
+        if command[0] != "java":
+            raise AppError(400, "Java 启动命令必须以 java 开头")
+        if "-jar" not in command:
+            raise AppError(400, "Java 启动命令必须使用 -jar")
+        index = command.index("-jar")
+        if index + 1 >= len(command) or command[index + 1].startswith("-"):
+            raise AppError(400, "Java 启动命令必须包含 jar 文件")
+        relative = command[index + 1][2:] if command[index + 1].startswith("./") else command[index + 1]
+        path = _inside(staging, relative)
+        if not path.is_file() or path.suffix.lower() != ".jar":
+            raise AppError(400, "找不到 Java 启动包")
+        try:
+            magic = path.read_bytes()[:2]
+        except OSError as exc:
+            raise AppError(400, "无法读取 Java 启动包") from exc
+        if magic != b"PK":
+            raise AppError(400, "Java 工程必须上传 jar 包")
+        return
     relative = command[0][2:] if command[0].startswith("./") else command[0]
     path = _inside(staging, relative)
     if not path.is_file():
@@ -362,14 +427,18 @@ def _check_command(runtime: str, command: list[str], staging: Path) -> None:
 
 def _prepare_files(runtime: str, command: list[str], staging: Path, settings) -> None:
     """准备运行环境：确认解释器、安装 Python 依赖，或给 Go 二进制加执行权限。"""
+    run_dir = package_root(staging, runtime)
     if runtime == "node":
         _node_binary(settings)
         return
     if runtime == "python":
         _prepare_python(staging, settings)
         return
+    if runtime == "java":
+        _java_binary(settings)
+        return
     relative = command[0][2:] if command[0].startswith("./") else command[0]
-    path = _inside(staging, relative)
+    path = _inside(run_dir, relative)
     path.chmod(path.stat().st_mode | 0o755)
 
 
@@ -416,6 +485,10 @@ def _choose_description(staging: Path, description: str, note: str, saved: str) 
     chosen = _from_text(description) or _from_text(note) or saved
     if not chosen:
         chosen = detect_directory_description(staging)
+    if not chosen:
+        nested = staging / _PACKAGE_DIR
+        if nested.is_dir():
+            chosen = detect_directory_description(nested)
     return chosen
 
 
@@ -564,15 +637,20 @@ def _delete_app(name: str) -> None:
 
 def _write_unit(name: str, directory: Path, port: int, runtime: str, command: list[str], settings) -> None:
     """写入 systemd 单元。进程只监听本机端口。"""
+    run_dir = package_root(directory, runtime)
     if runtime == "node":
         executable = _node_binary(settings)
         exec_start = " ".join([executable, *command[1:]])
     elif runtime == "python":
         executable = str(directory / ".venv" / "bin" / "python")
         exec_start = " ".join([executable, *command[1:]])
+        run_dir = directory
+    elif runtime == "java":
+        executable = _java_binary(settings)
+        exec_start = " ".join([executable, *command[1:]])
     else:
         relative = command[0][2:] if command[0].startswith("./") else command[0]
-        exec_start = " ".join([str(directory / relative), *command[1:]])
+        exec_start = " ".join([str(run_dir / relative), *command[1:]])
     text = "\n".join(
         [
             "[Unit]",
@@ -583,14 +661,14 @@ def _write_unit(name: str, directory: Path, port: int, runtime: str, command: li
             "Type=simple",
             f"User={settings.app_user}",
             f"Group={settings.app_user}",
-            f"WorkingDirectory={directory}",
+            f"WorkingDirectory={run_dir}",
             f"Environment=PORT={port}",
             "Environment=HOST=127.0.0.1",
             f"Environment=BASE_PATH=/s/{name}",
             f"ExecStart={exec_start}",
             "Restart=on-failure",
             "RestartSec=2",
-            f"MemoryMax={'512M' if runtime == 'python' else '256M'}",
+            f"MemoryMax={'512M' if runtime in {'python', 'java'} else '256M'}",
             "NoNewPrivileges=true",
             "",
             "[Install]",
@@ -702,6 +780,18 @@ def _node_binary(settings) -> str:
     found = shutil.which(configured)
     if not found:
         raise AppError(500, "服务器未安装 Node")
+    return found
+
+
+def _java_binary(settings) -> str:
+    """找到 Java 可执行文件。"""
+    configured = settings.java_bin
+    candidate = Path(configured)
+    if candidate.is_file():
+        return str(candidate)
+    found = shutil.which(configured)
+    if not found:
+        raise AppError(500, "服务器未安装 Java")
     return found
 
 

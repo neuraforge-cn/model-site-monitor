@@ -32,8 +32,9 @@ from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 mcp_server = PlatformMCPServer(
     "model-site-monitor",
     instructions=(
-        "静态站点用上传静态项目。Node、Go 和 Python 的 Web 工程用上传 Web 工程，"
-        "包内必须有 app.json。Node 和 Go 需要已经可以启动，服务器不会执行 npm install 或 go build。"
+        "静态站点用上传静态项目。Node、Go、Java 和 Python 的 Web 工程用上传 Web 工程，"
+        "包内必须有 app.json。Node、Java、Go 需要先打包，把部署包统一放在 www-web 文件夹后再打包上传，"
+        "并且已经可以启动，服务器不会执行 npm install、go build 或 Maven 打包。"
         "Python 工程由服务器创建虚拟环境，如有 requirements.txt 会安装依赖。"
         "目录不存在则新增，目录已存在则更新并重启。"
         "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
@@ -141,7 +142,7 @@ def deploy_web_project(
     description: Annotated[str, _DESCRIPTION_FIELD] = "",
     note: Annotated[str, _NOTE_FIELD] = "",
 ) -> dict[str, object]:
-    """上传一个 Node、Go 或 Python 的 Web 工程，并按目录名判断新增或更新。
+    """上传一个 Node、Go、Java 或 Python 的 Web 工程，并按目录名判断新增或更新。
 
     Python 工程请根据实际情况传入 branch 和 git_url，这两个参数不是一律必填：
     当前工程已有分支和 Git 地址时必须传入。
@@ -155,9 +156,11 @@ def deploy_web_project(
     输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、运行类型、状态，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或启动失败时抛出 ValueError。
-    zip 根目录需要 app.json。runtime 为 node、go 或 python。
-    Node 的 command 形如 ["node", "server.js"]，包内已包含可运行文件。
-    Go 的 command 形如 ["./app"]，app 必须是 Linux 可执行文件。
+    zip 内需要 app.json，可放在根目录或 www-web 内。runtime 为 node、go、java 或 python。
+    Node、Java、Go 必须包含 www-web 文件夹，部署包放在该目录中，启动路径相对 www-web。
+    Node 的 command 形如 ["node", "server.js"]，www-web 内已包含可运行文件。
+    Go 的 command 形如 ["./app"]，www-web/app 必须是 Linux 可执行文件。
+    Java 的 command 形如 ["java", "-jar", "app.jar"]，www-web/app.jar 必须是可运行的 jar。
     Python 的 command 形如 ["python", "app.py"] 或 ["python", "-m", "uvicorn", "app:app"]。
     Python 不要上传 .venv；服务器会创建虚拟环境，并在存在 requirements.txt 时安装依赖。
     进程监听环境变量 PORT，对外地址是 /s/项目名/。

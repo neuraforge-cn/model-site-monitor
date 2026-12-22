@@ -199,6 +199,7 @@ function catalog(site) {
   const parts = []
   if (site.runtime === 'node') parts.push('Node')
   if (site.runtime === 'go') parts.push('Go')
+  if (site.runtime === 'java') parts.push('Java')
   if (site.runtime === 'python') parts.push('Python')
   if (present(site).code) parts.push(present(site).code)
   return parts.join(' · ')
