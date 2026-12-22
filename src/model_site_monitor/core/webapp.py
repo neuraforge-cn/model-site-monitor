@@ -25,6 +25,7 @@ from model_site_monitor.core.github_publish import (
     read_publish_git,
 )
 from model_site_monitor.core.service import AppError
+from model_site_monitor.core.upload_cleanup import drop_upload_artifacts
 from model_site_monitor.db.models import WebApp
 from model_site_monitor.db.session import session_scope
 
@@ -86,6 +87,7 @@ def deploy_web_archive(
                 keep_top_names=(_PACKAGE_DIR,),
             )
             _reject_forbidden(staging)
+            drop_upload_artifacts(staging)
             runtime, command, health = load_manifest(staging, require_package_dir=True)
             if not skips_github_push(runtime):
                 branch, git_url = ensure_git_args_when_known(saved, branch, git_url)
@@ -341,7 +343,7 @@ def _run_dir(staging: Path, runtime: str, require_package_dir: bool) -> Path:
     if package_dir.is_dir():
         return package_dir
     if require_package_dir:
-        raise AppError(400, "Node、Java、Go 工程请将部署包放在 www-web 文件夹后再打包上传")
+        raise AppError(400, "Node、Java、Go 工程请将打包后的 www-web 放在源码根目录下，再打包上传")
     return staging
 
 

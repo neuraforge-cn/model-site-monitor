@@ -28,6 +28,7 @@ class WebappPackageTests(unittest.TestCase):
             with self.assertRaises(AppError) as raised:
                 load_manifest(root, require_package_dir=True)
             self.assertIn("www-web", raised.exception.message)
+            self.assertIn("源码根目录", raised.exception.message)
 
     def test_node_starts_from_www_web(self):
         with tempfile.TemporaryDirectory() as raw:

@@ -5,6 +5,7 @@ import binascii
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from pydantic import Field
 from mcp.server.transport_security import TransportSecuritySettings
@@ -27,14 +28,16 @@ from model_site_monitor.core.mcp_token import authenticate_mcp_token, parse_mcp_
 from model_site_monitor.core.middleware import get_middleware_config
 from model_site_monitor.core.monitor_publish import publish_monitor_archive
 from model_site_monitor.core.service import AppError, list_sites
+from model_site_monitor.core.upload_cleanup import cleanup_package_file
 from model_site_monitor.core.webapp import deploy_web_archive, list_web_projects
 
 mcp_server = PlatformMCPServer(
     "model-site-monitor",
     instructions=(
         "静态站点用上传静态项目。Node、Go、Java 和 Python 的 Web 工程用上传 Web 工程，"
-        "包内必须有 app.json。Node、Java、Go 需要先打包，把部署包统一放在 www-web 文件夹后再打包上传，"
+        "包内必须有 app.json。Node、Java、Go 需要先打包，把打包后的 www-web 文件夹放在源码根目录下，再对源码根目录打包上传，"
         "并且已经可以启动，服务器不会执行 npm install、go build 或 Maven 打包。"
+        "发布完成后必须主动删除本次上传用的 zip 和 base64 文件。"
         "Python 工程由服务器创建虚拟环境，如有 requirements.txt 会安装依赖。"
         "目录不存在则新增，目录已存在则更新并重启。"
         "用户用自然语言说明项目时，把原话放进 note，服务会从中识别描述；"
@@ -105,21 +108,20 @@ def deploy_static_project(
     异常：名称、压缩包、分支、Git 地址或大小不合法时抛出 ValueError。
     description 可直接给描述。note 放用户的自然语言，例如「描述：智慧园区三维展示」。
     两者都空时，从首页标题、简介或 README 自动识别。
+    发布完成后删除本次上传用的 zip 和 base64 文件。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
     if len(payload) > settings.upload_max_bytes:
         raise ValueError("压缩包超过大小限制")
-    temp_dir = Path(settings.data_dir) / "upload"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    package_path = temp_dir / "mcp-project.zip"
+    package_path = _upload_package_path("mcp-project")
     try:
         package_path.write_bytes(payload)
         result = deploy_static_archive(project_name, package_path, description, note, branch, git_url)
     except AppError as exc:
         raise ValueError(exc.message) from exc
     finally:
-        package_path.unlink(missing_ok=True)
+        cleanup_package_file(package_path)
     return {
         "action": result.action,
         "project_name": result.project_name,
@@ -156,8 +158,9 @@ def deploy_web_project(
     输入：项目目录名、zip 的 base64、分支、Git 地址、显式描述、用户原话。
     输出：action 为 create 或 update、对外入口、运行类型、状态，以及实际使用的 Git 地址和分支。
     异常：名称、压缩包、分支、Git 地址或启动失败时抛出 ValueError。
-    zip 内需要 app.json，可放在根目录或 www-web 内。runtime 为 node、go、java 或 python。
-    Node、Java、Go 必须包含 www-web 文件夹，部署包放在该目录中，启动路径相对 www-web。
+    zip 内需要 app.json，可放在源码根目录或 www-web 内。runtime 为 node、go、java 或 python。
+    Node、Java、Go 的 www-web 必须位于源码根目录下，部署包放在该目录中，启动路径相对 www-web。
+    发布完成后删除本次上传用的 zip 和 base64 文件。
     Node 的 command 形如 ["node", "server.js"]，www-web 内已包含可运行文件。
     Go 的 command 形如 ["./app"]，www-web/app 必须是 Linux 可执行文件。
     Java 的 command 形如 ["java", "-jar", "app.jar"]，www-web/app.jar 必须是可运行的 jar。
@@ -169,16 +172,14 @@ def deploy_web_project(
     settings = get_settings()
     if len(payload) > settings.upload_max_bytes:
         raise ValueError("压缩包超过大小限制")
-    temp_dir = Path(settings.data_dir) / "upload"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    package_path = temp_dir / "mcp-web.zip"
+    package_path = _upload_package_path("mcp-web")
     try:
         package_path.write_bytes(payload)
         result = deploy_web_archive(project_name, package_path, description, note, branch, git_url)
     except AppError as exc:
         raise ValueError(exc.message) from exc
     finally:
-        package_path.unlink(missing_ok=True)
+        cleanup_package_file(package_path)
     return {
         "action": result.action,
         "project_name": result.project_name,
@@ -297,21 +298,20 @@ def publish_monitor(
     异常：非管理员、压缩包不合法或替换失败时抛出 ValueError。
     压缩包只需包含 src、requirements.txt 和 deploy，不要带口令、数据库或虚拟环境。
     写入成功后服务会自动重启。
+    发布完成后删除本次上传用的 zip 和 base64 文件。
     """
     payload = _decode_archive(archive_base64)
     settings = get_settings()
     if len(payload) > settings.upload_max_bytes:
         raise ValueError("压缩包超过大小限制")
-    temp_dir = Path(settings.data_dir) / "upload"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    package_path = temp_dir / "mcp-monitor.zip"
+    package_path = _upload_package_path("mcp-monitor")
     try:
         package_path.write_bytes(payload)
         return publish_monitor_archive(package_path, note)
     except AppError as exc:
         raise ValueError(exc.message) from exc
     finally:
-        package_path.unlink(missing_ok=True)
+        cleanup_package_file(package_path)
 
 
 @mcp_server.tool(title="查询中间件配置")
@@ -445,6 +445,13 @@ def build_mcp_app() -> ASGIApp:
         max_request_body_size=settings.mcp_max_body_bytes,
     )
     return _BearerGate(inner)
+
+
+def _upload_package_path(prefix: str) -> Path:
+    """为本次上传生成独立的临时 zip 路径。"""
+    temp_dir = Path(get_settings().data_dir) / "upload"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    return temp_dir / f"{prefix}-{uuid4().hex}.zip"
 
 
 def _decode_archive(archive_base64: str) -> bytes:

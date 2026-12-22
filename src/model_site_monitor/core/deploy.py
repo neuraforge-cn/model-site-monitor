@@ -23,6 +23,7 @@ from model_site_monitor.core.github_publish import (
     read_publish_git,
 )
 from model_site_monitor.core.service import AppError, enable_site_by_name, get_site, run_scan
+from model_site_monitor.core.upload_cleanup import drop_upload_artifacts
 
 _deploy_lock = threading.Lock()
 
@@ -142,6 +143,7 @@ def deploy_project(project_name: str, package_path: Path, overwrite: bool) -> st
     staging.mkdir()
     try:
         _extract_zip(package_path, staging, settings.upload_max_bytes)
+        drop_upload_artifacts(staging)
         if target.exists():
             shutil.rmtree(target)
         staging.rename(target)
